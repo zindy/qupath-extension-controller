@@ -28,23 +28,23 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class ControllerPoller {
 
     private static final Logger logger = LoggerFactory.getLogger(ControllerPoller.class);
-    private static final float BUTTON_THRESHOLD = 0.5f;
-    private static final long CONTINUOUS_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(16);
+    private static final float BUTTON_THRESHOLD            = 0.5f;
+    private static final long CONTINUOUS_INTERVAL_NANOS    = TimeUnit.MILLISECONDS.toNanos(16);
     private static final long TRIGGER_REPEAT_INTERVAL_NANOS = TimeUnit.MILLISECONDS.toNanos(300);
-    private static final long UNDO_HOLD_NANOS = TimeUnit.SECONDS.toNanos(1);
-    private static final long UNDO_RUMBLE_DELAY_NANOS = TimeUnit.MILLISECONDS.toNanos(400);
+    private static final long UNDO_HOLD_NANOS              = TimeUnit.SECONDS.toNanos(1);
+    private static final long UNDO_RUMBLE_DELAY_NANOS      = TimeUnit.MILLISECONDS.toNanos(400);
 
-    private final List<HidControllerDriver> drivers = List.of(new DualSenseDriver(), new Xbox360Driver());
+    private final List<ControllerDriver> drivers;
     private final MappingStore mappingStore;
     private final InputActionExecutor executor;
     private final ObservableList<ControllerInput> inputs = FXCollections.observableArrayList();
     private volatile boolean runningVolatile = true;
-    private final BooleanProperty running = new SimpleBooleanProperty(true);
-    private final StringProperty deviceName = new SimpleStringProperty("No controller detected");
-    private final Map<String, Float> lastValues = new HashMap<>();
-    private final Map<String, Long> lastContinuousNanos = new HashMap<>();
-    private final Map<String, Long> holdStartNanos = new HashMap<>();
-    private final Set<String> holdFired = new HashSet<>();
+    private final BooleanProperty running    = new SimpleBooleanProperty(true);
+    private final StringProperty deviceName  = new SimpleStringProperty("No controller detected");
+    private final Map<String, Float> lastValues           = new HashMap<>();
+    private final Map<String, Long>  lastContinuousNanos  = new HashMap<>();
+    private final Map<String, Long>  holdStartNanos       = new HashMap<>();
+    private final Set<String> holdFired   = new HashSet<>();
     private final Set<String> rumbleFired = new HashSet<>();
     private final Object deviceLock = new Object();
     private volatile boolean inputFrozen;
@@ -53,23 +53,30 @@ public class ControllerPoller {
     private volatile Map<String, Float> cachedValues = Map.of();
     private final AtomicBoolean newDataPending = new AtomicBoolean();
 
-    private volatile HidServices hidServices;
-    private volatile HidDevice activeDevice;
-    private volatile HidControllerDriver activeDriver;
+    private volatile HidServices    hidServices;
+    private volatile HidDevice      activeDevice;
+    private volatile ControllerDriver activeDriver;
 
-    public ControllerPoller(MappingStore mappingStore, InputActionExecutor executor) {
+    /**
+     * @param mappingStore  shared mapping/preference store
+     * @param executor      action dispatcher
+     * @param drivers       ordered list of all known drivers; the first
+     *                      matching (or preferred) driver wins during scan
+     */
+    public ControllerPoller(MappingStore mappingStore, InputActionExecutor executor,
+                             List<ControllerDriver> drivers) {
         this.mappingStore = mappingStore;
-        this.executor = executor;
+        this.executor     = executor;
+        this.drivers      = List.copyOf(drivers);
         running.addListener((obs, oldVal, newVal) -> runningVolatile = newVal);
     }
+
+    // ── Lifecycle ─────────────────────────────────────────────────────────────
 
     public void start() {
         refreshControllers();
         new AnimationTimer() {
-            @Override
-            public void handle(long now) {
-                pollSafely();
-            }
+            @Override public void handle(long now) { pollSafely(); }
         }.start();
     }
 
@@ -78,8 +85,8 @@ public class ControllerPoller {
             var services = getHidServices();
             services.scan();
 
-            HidDevice selected = null;
-            HidControllerDriver selectedDriver = null;
+            HidDevice selected       = null;
+            ControllerDriver selectedDriver = null;
             int total = 0;
 
             for (var device : services.getAttachedHidDevices()) {
@@ -87,7 +94,7 @@ public class ControllerPoller {
                 for (var driver : drivers) {
                     if (driver.matches(device)) {
                         if (selected == null || driver.isPreferred(device)) {
-                            selected = device;
+                            selected       = device;
                             selectedDriver = driver;
                         }
                         break;
@@ -109,22 +116,21 @@ public class ControllerPoller {
         }
     }
 
-    private synchronized HidServices getHidServices() {
-        var services = hidServices;
-        if (services != null)
-            return services;
+    // ── Device management ─────────────────────────────────────────────────────
 
-        var specification = new HidServicesSpecification();
-        specification.setAutoStart(false);
-        specification.setAutoShutdown(true);
-        specification.setAutoDataRead(false);
-        services = HidManager.getHidServices(specification);
+    private synchronized HidServices getHidServices() {
+        if (hidServices != null) return hidServices;
+        var spec = new HidServicesSpecification();
+        spec.setAutoStart(false);
+        spec.setAutoShutdown(true);
+        spec.setAutoDataRead(false);
+        var services = HidManager.getHidServices(spec);
         services.start();
         hidServices = services;
         return services;
     }
 
-    private void activateDevice(HidDevice selected, HidControllerDriver driver) {
+    private void activateDevice(HidDevice selected, ControllerDriver driver) {
         HidDevice deviceToStart = null;
         synchronized (deviceLock) {
             var current = activeDevice;
@@ -134,41 +140,41 @@ public class ControllerPoller {
             if (activeDriver != null)
                 activeDriver.reset();
 
-            activeDevice = selected;
-            activeDriver = driver;
+            activeDevice  = selected;
+            activeDriver  = driver;
             lastValues.clear();
             lastContinuousNanos.clear();
             cachedValues = Map.of();
             newDataPending.set(false);
-            inputFrozen = false;
-            finePanMode = false;
+            inputFrozen  = false;
+            finePanMode  = false;
 
-            if (selected == null) {
+            if (selected == null)
                 executor.releaseAllHeldKeys();
-            }
 
             if (selected != null && !selected.isOpen()) {
                 var opened = selected.open();
                 logger.info("Opening HID device {} returned {} ({})",
                         selected.getProduct(), opened, selected.getLastErrorMessage());
-                if (opened)
-                    deviceToStart = selected;
-                else
-                    activeDevice = null;
+                if (opened) deviceToStart = selected;
+                else        activeDevice  = null;
             }
         }
         if (deviceToStart != null)
             startHidPoller(deviceToStart, driver);
     }
 
-    private void startHidPoller(HidDevice device, HidControllerDriver driver) {
+    private void startHidPoller(HidDevice device, ControllerDriver driver) {
         var thread = new Thread(() -> {
             var buffer = new byte[128];
             while (device == activeDevice) {
                 try {
                     var bytesRead = device.read(buffer, 50);
                     if (device != activeDevice) break;
-                    if (bytesRead >= 10) {
+                    // Minimum useful report is 1 byte (the report ID).
+                    // Each driver's parseReport() is responsible for rejecting
+                    // reports that are too short for the specific report ID.
+                    if (bytesRead >= 1) {
                         var parsed = driver.parseReport(buffer, bytesRead);
                         if (!parsed.isEmpty()) {
                             cachedValues = parsed;
@@ -186,7 +192,7 @@ public class ControllerPoller {
         thread.start();
     }
 
-    private void updateInputs(HidDevice device, HidControllerDriver driver) {
+    private void updateInputs(HidDevice device, ControllerDriver driver) {
         var discovered = FXCollections.<ControllerInput>observableArrayList();
         if (device != null && driver != null)
             discovered.addAll(driver.inputs());
@@ -197,10 +203,11 @@ public class ControllerPoller {
         });
     }
 
+    // ── Poll loop ─────────────────────────────────────────────────────────────
+
     private void pollSafely() {
         try {
-            if (!runningVolatile)
-                return;
+            if (!runningVolatile) return;
             poll();
         } catch (Exception e) {
             logger.warn("Error while polling HID controller", e);
@@ -209,22 +216,22 @@ public class ControllerPoller {
 
     private void poll() {
         var driver = activeDriver;
-        if (driver == null)
-            return;
+        if (driver == null) return;
 
         var values = cachedValues;
-        if (values.isEmpty())
-            return;
+        if (values.isEmpty()) return;
 
         var newData = newDataPending.getAndSet(false);
 
-        double pointerX = 0, pointerY = 0; var hasPointer = false;
-        double panX = 0, panY = 0;         var hasPan = false;
-        double touchPanX = 0, touchPanY = 0; var hasTouchPan = false;
+        double pointerX = 0, pointerY = 0;       var hasPointer   = false;
+        double panX = 0, panY = 0;               var hasPan       = false;
+        double touchPanX = 0, touchPanY = 0;     var hasTouchPan  = false;
+        double spaceZoom = 0;                     var hasSpaceZoom = false;
 
         for (var entry : values.entrySet()) {
             var inputId = entry.getKey();
-            var value = entry.getValue();
+            var value   = entry.getValue();
+
             var mapping = mappingStore.getMapping(inputId);
             if (mapping == null || mapping.actionType() == ControllerMapping.ActionType.NONE)
                 mapping = driver.builtInMapping(inputId);
@@ -233,25 +240,29 @@ public class ControllerPoller {
 
             var type = mapping.actionType();
 
+            // TOGGLE_INPUT is handled before the frozen check so the user
+            // can always unfreeze the controller.
             if (type == ControllerMapping.ActionType.CONTROLLER_TOGGLE_INPUT) {
                 if (newData) {
-                    var lastValue = lastValues.getOrDefault(inputId, 0f);
+                    var last = lastValues.getOrDefault(inputId, 0f);
                     lastValues.put(inputId, value);
-                    handleFreezeToggle(inputId, value, lastValue);
+                    handleFreezeToggle(inputId, value, last);
                 }
                 continue;
             }
-            if (inputFrozen)
-                continue;
+            if (inputFrozen) continue;
 
             var touchpadSwipe = driver.isTouchpadSwipe(inputId);
 
-            if (type == ControllerMapping.ActionType.MOUSE_MOVE_X)                  { pointerX += value; hasPointer = true; continue; }
-            if (type == ControllerMapping.ActionType.MOUSE_MOVE_Y)                  { pointerY += value; hasPointer = true; continue; }
-            if (type == ControllerMapping.ActionType.QUPATH_PAN_X && touchpadSwipe) { touchPanX += value; hasTouchPan = true; continue; }
-            if (type == ControllerMapping.ActionType.QUPATH_PAN_Y && touchpadSwipe) { touchPanY += value; hasTouchPan = true; continue; }
-            if (type == ControllerMapping.ActionType.QUPATH_PAN_X)                  { panX += value; hasPan = true; continue; }
-            if (type == ControllerMapping.ActionType.QUPATH_PAN_Y)                  { panY += value; hasPan = true; continue; }
+            // Accumulate aggregate-axis actions before dispatching.
+            if (type == ControllerMapping.ActionType.MOUSE_MOVE_X)                  { pointerX  += value; hasPointer   = true; continue; }
+            if (type == ControllerMapping.ActionType.MOUSE_MOVE_Y)                  { pointerY  += value; hasPointer   = true; continue; }
+            if (type == ControllerMapping.ActionType.QUPATH_PAN_X && touchpadSwipe) { touchPanX += value; hasTouchPan  = true; continue; }
+            if (type == ControllerMapping.ActionType.QUPATH_PAN_Y && touchpadSwipe) { touchPanY += value; hasTouchPan  = true; continue; }
+            if (type == ControllerMapping.ActionType.QUPATH_PAN_X)                  { panX      += value; hasPan       = true; continue; }
+            if (type == ControllerMapping.ActionType.QUPATH_PAN_Y)                  { panY      += value; hasPan       = true; continue; }
+            // Signed analog zoom: positive = zoom in, negative = zoom out.
+            if (type == ControllerMapping.ActionType.SPACEMOUSE_ZOOM)               { spaceZoom += value; hasSpaceZoom = true; continue; }
 
             var lastValue = lastValues.getOrDefault(inputId, 0f);
             lastValues.put(inputId, value);
@@ -271,39 +282,39 @@ public class ControllerPoller {
         if (hasPointer)   executor.movePointer(pointerX, pointerY);
         if (hasPan)       executor.panViewer(panX * panScale, panY * panScale);
         if (hasTouchPan)  executor.panTouchpad(touchPanX * panScale, touchPanY * panScale);
+        if (hasSpaceZoom && Math.abs(spaceZoom) > 0.001)
+            executor.zoomContinuous(spaceZoom);
     }
+
+    // ── Button/analog handlers ────────────────────────────────────────────────
 
     private boolean isAnalog(String inputId) {
         return inputId.endsWith("_x") || inputId.endsWith("_y") || inputId.endsWith("_axis");
     }
 
     private void handleAnalog(ControllerMapping mapping, float value) {
-        if (Math.abs(value) < 0.001f)
-            return;
+        if (Math.abs(value) < 0.001f) return;
         executor.execute(mapping, value);
     }
 
     private void handleButton(String inputId, ControllerMapping mapping,
-                               float value, float lastValue, HidControllerDriver driver) {
-        var pressed = value >= BUTTON_THRESHOLD;
+                               float value, float lastValue, ControllerDriver driver) {
+        var pressed    = value     >= BUTTON_THRESHOLD;
         var wasPressed = lastValue >= BUTTON_THRESHOLD;
 
         if (mapping.actionType() == ControllerMapping.ActionType.QUPATH_UNDO) {
             handleDelayedUndo(inputId, mapping, pressed);
             return;
         }
-
         if (driver.isTriggerRepeat(inputId) && isTriggerRepeatAction(mapping)) {
             handleRepeatingButton(inputId, mapping, pressed, wasPressed, TRIGGER_REPEAT_INTERVAL_NANOS);
             return;
         }
-
         if (isContinuous(mapping)) {
             if (pressed && shouldFireContinuous(inputId))
                 executor.execute(mapping, 1f);
             return;
         }
-
         if (pressed && !wasPressed) {
             executor.execute(mapping, 1f);
         } else if (!pressed && wasPressed) {
@@ -338,8 +349,7 @@ public class ControllerPoller {
             if (rumbleFired.remove(inputId)) setRumble(0, 0);
             return;
         }
-
-        var now = System.nanoTime();
+        var now   = System.nanoTime();
         var start = holdStartNanos.computeIfAbsent(inputId, ignored -> now);
         var elapsed = now - start;
 
@@ -390,7 +400,7 @@ public class ControllerPoller {
     }
 
     private boolean shouldFireContinuous(String inputId, long intervalNanos) {
-        var now = System.nanoTime();
+        var now      = System.nanoTime();
         var previous = lastContinuousNanos.getOrDefault(inputId, 0L);
         if (now - previous < intervalNanos) return false;
         lastContinuousNanos.put(inputId, now);
@@ -401,35 +411,20 @@ public class ControllerPoller {
 
     public ObservableList<ControllerInput> inputs() { return inputs; }
     public StringProperty deviceNameProperty()      { return deviceName; }
-    public MappingStore mappingStore()               { return mappingStore; }
-    public BooleanProperty runningProperty()         { return running; }
-    public void setUndoAvailable(boolean available)  { this.undoAvailable = available; }
+    public MappingStore mappingStore()              { return mappingStore; }
+    public BooleanProperty runningProperty()        { return running; }
+    public void setUndoAvailable(boolean available) { undoAvailable = available; }
 
     public boolean setLightbarColor(int r, int g, int b) {
-        synchronized (deviceLock) {
-            var d = activeDriver; var dev = activeDevice;
-            return d != null && d.setLightbarColor(dev, r, g, b);
-        }
+        synchronized (deviceLock) { return activeDriver != null && activeDriver.setLightbarColor(activeDevice, r, g, b); }
     }
-
     public boolean setMicMuteLed(boolean muted) {
-        synchronized (deviceLock) {
-            var d = activeDriver; var dev = activeDevice;
-            return d != null && d.setMicMuteLed(dev, muted);
-        }
+        synchronized (deviceLock) { return activeDriver != null && activeDriver.setMicMuteLed(activeDevice, muted); }
     }
-
     public boolean setRumble(int left, int right) {
-        synchronized (deviceLock) {
-            var d = activeDriver; var dev = activeDevice;
-            return d != null && d.setRumble(dev, left, right);
-        }
+        synchronized (deviceLock) { return activeDriver != null && activeDriver.setRumble(activeDevice, left, right); }
     }
-
     public boolean setPlayerLeds(int player) {
-        synchronized (deviceLock) {
-            var d = activeDriver; var dev = activeDevice;
-            return d != null && d.setPlayerLeds(dev, player);
-        }
+        synchronized (deviceLock) { return activeDriver != null && activeDriver.setPlayerLeds(activeDevice, player); }
     }
 }

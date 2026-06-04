@@ -5,9 +5,9 @@ import java.util.Objects;
 public record ControllerMapping(String inputId, String inputName, ActionType actionType, String actionValue) {
 
     public ControllerMapping {
-        inputId = Objects.requireNonNullElse(inputId, "");
-        inputName = Objects.requireNonNullElse(inputName, inputId);
-        actionType = Objects.requireNonNullElse(actionType, ActionType.NONE);
+        inputId     = Objects.requireNonNullElse(inputId,     "");
+        inputName   = Objects.requireNonNullElse(inputName,   inputId);
+        actionType  = Objects.requireNonNullElse(actionType,  ActionType.NONE);
         actionValue = Objects.requireNonNullElse(actionValue, "");
     }
 
@@ -35,6 +35,12 @@ public record ControllerMapping(String inputId, String inputName, ActionType act
         QUPATH_SHOW_DETECTIONS("QuPath show detections *"),
         QUPATH_FILL_DETECTIONS("QuPath fill detections *"),
         QUPATH_COMMAND("QuPath command..."),
+        /**
+         * Continuous bidirectional zoom driven by a signed analog axis.
+         * Positive values zoom in; negative values zoom out.  Used by the
+         * SpaceMouse Z (push/pull) axis and mappable to any analog input.
+         */
+        SPACEMOUSE_ZOOM("SpaceMouse zoom (analog) *"),
         // Hidden from dropdown — achievable via QuPath command...
         QUPATH_CLOSE_DIALOG("QuPath close dialog *"),
         QUPATH_SAVE_AS("QuPath save as"),
@@ -47,13 +53,9 @@ public record ControllerMapping(String inputId, String inputName, ActionType act
 
         private final String label;
 
-        ActionType(String label) {
-            this.label = label;
-        }
+        ActionType(String label) { this.label = label; }
 
         @Override
-        public String toString() {
-            return label;
-        }
+        public String toString() { return label; }
     }
 }
