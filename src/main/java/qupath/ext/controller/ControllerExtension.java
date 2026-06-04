@@ -10,7 +10,11 @@ import javafx.scene.control.MenuItem;
 import javafx.stage.Stage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import java.util.List;
 import qupath.ext.controller.input.ControllerPoller;
+import qupath.ext.controller.input.DualSenseDriver;
+import qupath.ext.controller.input.Xbox360Driver;
+import qupath.ext.controller.input.SpaceMouseDriver;
 import qupath.ext.controller.input.InputActionExecutor;
 import qupath.ext.controller.mapping.MappingStore;
 import qupath.ext.controller.mapping.ProfileStore;
@@ -86,14 +90,15 @@ public class ControllerExtension implements QuPathExtension {
 
     private void startPolling(QuPathGUI qupath) {
         profileStore = new ProfileStore();
-        var mappingStore = new MappingStore();
+        var drivers = List.of(new DualSenseDriver(), new Xbox360Driver(), new SpaceMouseDriver());
+        var mappingStore = new MappingStore(drivers);
         var executor = new InputActionExecutor(
                 qupath,
                 mappingStore.pointerSensitivityProperty(),
                 mappingStore.panSensitivityProperty(),
                 mappingStore.touchpadSensitivityProperty(),
                 mappingStore.zoomSensitivityProperty());
-        poller = new ControllerPoller(mappingStore, executor);
+        poller = new ControllerPoller(mappingStore, executor, drivers);
         poller.runningProperty().bind(enabled);
         poller.start();
         poller.deviceNameProperty().addListener((obs, old, name) -> {

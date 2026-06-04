@@ -91,6 +91,7 @@ public class InputActionExecutor {
             });
             case QUPATH_TOGGLE_SIDEBAR -> Platform.runLater(() ->
                     qupath.showAnalysisPaneProperty().set(!qupath.showAnalysisPaneProperty().get()));
+            case SPACEMOUSE_ZOOM -> zoomContinuous(value);
             case NONE -> {
             }
             default -> executeRobotAction(mapping, value);
@@ -298,6 +299,36 @@ public class InputActionExecutor {
             var factor = zoomIn ? Math.exp(-step) : Math.exp(step);
             var requested = current * factor;
             var clamped = Math.max(viewer.getMinDownsample(), Math.min(viewer.getMaxDownsample(), requested));
+            if (Double.isFinite(clamped) && Math.abs(clamped - current) > 0.0001)
+                viewer.setDownsampleFactor(clamped);
+        });
+    }
+
+    /**
+     * Continuous zoom driven by a signed analog axis value in {@code [-1, 1]}.
+     * Positive values zoom in (decrease downsample); negative values zoom out.
+     * Sensitivity and axis magnitude are applied so a gentle push gives a slow
+     * zoom and a hard push gives a fast one.
+     * <p>
+     * Called directly from the poll loop rather than through
+     * {@link #execute(ControllerMapping, float)} so the caller can accumulate
+     * multiple axis contributions before dispatching.
+     */
+    public void zoomContinuous(double axisValue) {
+        if (Math.abs(axisValue) < 0.001) return;
+        Platform.runLater(() -> {
+            var viewer = qupath.getViewer();
+            if (viewer == null || !viewer.hasServer()) return;
+            var current = viewer.getDownsampleFactor();
+            // Scale axis magnitude through the same sensitivity knob as the
+            // discrete zoom, but multiply by axis magnitude so the step is
+            // proportional to how hard the user is pushing.
+            var step = Math.max(0.001, Math.min(0.12,
+                    zoomSensitivity.get() * 0.002 * Math.abs(axisValue)));
+            var factor = axisValue > 0 ? Math.exp(-step) : Math.exp(step);
+            var requested = current * factor;
+            var clamped = Math.max(viewer.getMinDownsample(),
+                    Math.min(viewer.getMaxDownsample(), requested));
             if (Double.isFinite(clamped) && Math.abs(clamped - current) > 0.0001)
                 viewer.setDownsampleFactor(clamped);
         });
