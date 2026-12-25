@@ -10,13 +10,6 @@ import javafx.collections.FXCollections;
 import javafx.collections.ListChangeListener;
 import javafx.collections.ObservableList;
 import javafx.collections.ObservableSet;
-import org.hid4java.HidDevice;
-import org.hid4java.HidManager;
-import org.hid4java.HidServices;
-import org.hid4java.HidServicesListener;
-import org.hid4java.HidServicesSpecification;
-import org.hid4java.ScanMode;
-import org.hid4java.event.HidServicesEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import qupath.ext.controller.mapping.ControllerMapping;
@@ -69,7 +62,7 @@ public class ControllerPoller {
     private final AtomicBoolean newDataPending = new AtomicBoolean();
 
 
-    private volatile HidServices    hidServices;
+    private volatile HidBackend     hidBackend;
     private volatile HidDevice      activeDevice;
     private volatile ControllerDriver activeDriver;
 
@@ -81,9 +74,15 @@ public class ControllerPoller {
      */
     public ControllerPoller(MappingStore mappingStore, InputActionExecutor executor,
                              List<ControllerDriver> drivers) {
+        this(mappingStore, executor, drivers, null);
+    }
+
+    ControllerPoller(MappingStore mappingStore, InputActionExecutor executor,
+                     List<ControllerDriver> drivers, HidBackend backend) {
         this.mappingStore = mappingStore;
         this.executor     = executor;
         this.drivers      = List.copyOf(drivers);
+        this.hidBackend   = backend;
         running.addListener((obs, oldVal, newVal) -> runningVolatile = newVal);
         mappingStore.mappings().addListener((ListChangeListener<ControllerMapping>) change ->
                 updateNavigationToggleDefaults(false));
@@ -104,14 +103,12 @@ public class ControllerPoller {
 
     private void refreshControllers(boolean forceReconnect) {
         try {
-            var services = getHidServices();
-            services.scan();
-
+            var devices = getHidBackend().enumerate();
             HidDevice selected       = null;
             ControllerDriver selectedDriver = null;
             int total = 0;
 
-            for (var device : services.getAttachedHidDevices()) {
+            for (var device : devices) {
                 total++;
                 for (var driver : drivers) {
                     if (driver.matches(device)) {
@@ -134,7 +131,7 @@ public class ControllerPoller {
             Platform.runLater(() -> deviceName.set(name));
             logger.info("HID refresh found {} device(s); active device is {}",
                     total, selected == null ? "none" : selected.getProduct());
-        } catch (Throwable t) {
+        } catch (RuntimeException | LinkageError t) {
             activateDevice(null, null, false);
             updateInputs(null, null);
             logger.warn("Unable to refresh HID controllers", t);
@@ -143,61 +140,9 @@ public class ControllerPoller {
 
     // ── Device management ─────────────────────────────────────────────────────
 
-    private synchronized HidServices getHidServices() {
-        if (hidServices != null) return hidServices;
-        var manualScanTest = ControllerPoller.class.getResource("manual-scan-test") != null;
-        var spec = createHidServicesSpecification(manualScanTest);
-        if (manualScanTest) {
-            logger.info("Experimental build: automatic HID scanning disabled; use Refresh to detect controllers");
-            diagnostics.event("experimental build: automatic HID scanning disabled");
-        }
-        var services = manualScanTest ? new HidServices(spec) : HidManager.getHidServices(spec);
-        services.addHidServicesListener(new HidServicesListener() {
-            @Override
-            public void hidDeviceAttached(HidServicesEvent event) {
-                var device = event.getHidDevice();
-                if (device != null && drivers.stream().anyMatch(driver -> driver.matches(device))) {
-                    diagnostics.event("matching device attached");
-                    Platform.runLater(() -> {
-                        if (activeDevice == null) refreshControllers(false);
-                    });
-                }
-            }
-
-            @Override
-            public void hidDeviceDetached(HidServicesEvent event) {
-                var current = activeDevice;
-                if (current != null && current.equals(event.getHidDevice())) {
-                    diagnostics.event("active device detached");
-                    Platform.runLater(() -> {
-                        if (activeDevice != current) return;
-                        activateDevice(null, null, false);
-                        refreshControllers(false);
-                    });
-                }
-            }
-
-            @Override
-            public void hidFailure(HidServicesEvent event) {
-                diagnostics.event("HID service reported a failure");
-                logger.warn("HID service reported a failure");
-            }
-
-            @Override
-            public void hidDataReceived(HidServicesEvent event) {}
-        });
-        services.start();
-        hidServices = services;
-        return services;
-    }
-
-    static HidServicesSpecification createHidServicesSpecification(boolean manualScanTest) {
-        var spec = new HidServicesSpecification();
-        spec.setAutoStart(false);
-        spec.setAutoShutdown(true);
-        spec.setAutoDataRead(false);
-        if (manualScanTest) spec.setScanMode(ScanMode.NO_SCAN);
-        return spec;
+    private synchronized HidBackend getHidBackend() {
+        if (hidBackend == null) hidBackend = new FfmHidBackend();
+        return hidBackend;
     }
 
     void activateDevice(HidDevice selected, ControllerDriver driver, boolean forceReconnect) {
@@ -303,8 +248,9 @@ public class ControllerPoller {
                         diagnostics.error(System.nanoTime());
                         diagnostics.event("read result=" + bytesRead + ", consecutiveErrors=" + consecutiveErrors);
                         if (consecutiveErrors == 1) clearFailedInput(device, driver);
-                        logger.warn("HID read returned {} for {} (consecutive errors: {}, reports={}, timeouts={})",
-                                bytesRead, device.getProduct(), consecutiveErrors, totalReports, totalTimeouts);
+                        logger.warn("HID read returned {} for {}: {} (consecutive errors: {}, reports={}, timeouts={})",
+                                bytesRead, device.getProduct(), device.getLastErrorMessage(),
+                                consecutiveErrors, totalReports, totalTimeouts);
                         if (consecutiveErrors >= 3) break;
                         var backoffMs = 100L * consecutiveErrors;
                         try { Thread.sleep(backoffMs); } catch (InterruptedException ie) {
@@ -699,8 +645,7 @@ public class ControllerPoller {
     public void setHidDiagnosticsEnabled(boolean enabled) {
         diagnostics.setEnabled(enabled, System.nanoTime());
         if (enabled) {
-            if (ControllerPoller.class.getResource("manual-scan-test") != null)
-                diagnostics.event("experimental build: automatic HID scanning disabled");
+            diagnostics.event("periodic HID scanning disabled");
             describeDiagnosticDevice(activeDevice, activeDriver);
         }
     }

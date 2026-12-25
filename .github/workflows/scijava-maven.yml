@@ -9,9 +9,46 @@ on:
         required: true
 
 jobs:
+  native:
+    uses: ./.github/workflows/hidapi-native.yml
   build:
     name: Publish release
-    uses: qupath/actions/.github/workflows/scijava-maven.yml@main
-    secrets: inherit
-    with:
-      release: ${{ inputs.release }}
+    needs: native
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hidapi-macos
+          path: build/hidapi-native/macos
+      - uses: actions/download-artifact@v4
+        with:
+          name: hidapi-linux-x86_64
+          path: build/hidapi-native/linux-x86_64
+      - uses: actions/download-artifact@v4
+        with:
+          name: hidapi-linux-aarch64
+          path: build/hidapi-native/linux-aarch64
+      - name: Publish release
+        if: ${{ inputs.release }}
+        env:
+          MAVEN_USER: ${{ secrets.MAVEN_USER }}
+          MAVEN_PASS: ${{ secrets.MAVEN_PASS }}
+        run: ./gradlew publish -Ptoolchain=25 -Prelease
+      - name: Publish snapshot
+        if: ${{ !inputs.release }}
+        env:
+          MAVEN_USER: ${{ secrets.MAVEN_USER }}
+          MAVEN_PASS: ${{ secrets.MAVEN_PASS }}
+        run: ./gradlew publish -Ptoolchain=25
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.release }}
+        with:
+          name: controller-extension-release-jars
+          path: build/libs
+          retention-days: 7

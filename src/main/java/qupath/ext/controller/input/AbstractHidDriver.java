@@ -22,8 +22,8 @@ public abstract class AbstractHidDriver implements ControllerDriver {
 
     // ── Subclass contract ─────────────────────────────────────────────────────
 
-    @Override public abstract boolean matches(org.hid4java.HidDevice device);
-    @Override public abstract boolean isPreferred(org.hid4java.HidDevice device);
+    @Override public abstract boolean matches(HidDevice device);
+    @Override public abstract boolean isPreferred(HidDevice device);
     @Override public abstract List<ControllerInput> inputs();
     @Override public abstract Map<String, Float> parseReport(byte[] report, int length);
     @Override public abstract List<String> defaultMappingLines();

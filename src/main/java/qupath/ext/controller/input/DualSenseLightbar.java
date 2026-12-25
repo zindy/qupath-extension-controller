@@ -1,6 +1,5 @@
 package qupath.ext.controller.input;
 
-import org.hid4java.HidDevice;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

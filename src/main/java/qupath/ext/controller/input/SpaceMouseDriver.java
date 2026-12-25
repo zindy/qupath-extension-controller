@@ -1,6 +1,5 @@
 package qupath.ext.controller.input;
 
-import org.hid4java.HidDevice;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;

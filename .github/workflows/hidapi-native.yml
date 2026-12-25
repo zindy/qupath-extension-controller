@@ -1,0 +1,61 @@
+name: Build hidapi native libraries
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: macos
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            platform: linux-aarch64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libudev-dev
+      - name: Download verified hidapi source
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 \
+            https://codeload.github.com/libusb/hidapi/tar.gz/refs/tags/hidapi-0.16.0 \
+            -o hidapi.tar.gz
+          echo 'bc599d295792fe515778f19ce86a49760b0ea5fc114e5258245d470609632bbf  hidapi.tar.gz' | shasum -a 256 -c -
+          tar -xzf hidapi.tar.gz
+      - name: Build universal macOS library
+        if: runner.os == 'macOS'
+        run: |
+          cmake -S hidapi-hidapi-0.16.0 -B hidapi-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="x86_64;arm64" \
+            -DHIDAPI_WITH_TESTS=OFF -DHIDAPI_BUILD_HIDTEST=OFF
+          cmake --build hidapi-build --config Release
+          mkdir -p output
+          cp hidapi-build/src/mac/libhidapi.0.16.0.dylib output/libhidapi.dylib
+          lipo output/libhidapi.dylib -verify_arch x86_64 arm64
+      - name: Build Linux hidraw library
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S hidapi-hidapi-0.16.0 -B hidapi-build \
+            -DCMAKE_BUILD_TYPE=Release -DHIDAPI_WITH_LIBUSB=OFF \
+            -DHIDAPI_WITH_TESTS=OFF -DHIDAPI_BUILD_HIDTEST=OFF
+          cmake --build hidapi-build --config Release
+          mkdir -p output
+          cp hidapi-build/src/linux/libhidapi-hidraw.so.0.16.0 output/libhidapi.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hidapi-${{ matrix.platform }}
+          path: output/*
+          if-no-files-found: error

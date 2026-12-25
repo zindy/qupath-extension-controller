@@ -1,9 +1,5 @@
 package qupath.ext.controller.input;
 
-import org.hid4java.HidDevice;
-import org.hid4java.HidServicesSpecification;
-import org.hid4java.ScanMode;
-import org.hid4java.jna.HidDeviceInfoStructure;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import qupath.ext.controller.FxTestSupport;
@@ -12,6 +8,9 @@ import qupath.ext.controller.mapping.MappingStore;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -23,15 +22,7 @@ class ControllerDeviceTest {
     }
 
     @Test
-    void experimentalBuildDisablesAutomaticScanningWithoutChangingDefault() {
-        assertEquals(ScanMode.SCAN_AT_FIXED_INTERVAL,
-                ControllerPoller.createHidServicesSpecification(false).getScanMode());
-        assertEquals(ScanMode.NO_SCAN,
-                ControllerPoller.createHidServicesSpecification(true).getScanMode());
-    }
-
-    @Test
-    void automaticRescanKeepsSameHandleButManualRefreshReopensIt() throws Exception {
+    void nonForcedRefreshKeepsSameHandleButManualRefreshReopensIt() throws Exception {
         FxTestSupport.run(() -> {
             var driver = new SpaceMouseDriver();
             var executor = new InputActionExecutor(null, null);
@@ -51,6 +42,31 @@ class ControllerDeviceTest {
                 poller.activateDevice(null, null, false);
             }
         });
+    }
+
+    @Test
+    void startupScansOnceAndManualRefreshDetectsChanges() throws Exception {
+        var f = new ScanFixture();
+        try {
+            FxTestSupport.run(f.poller::start);
+            assertEquals(1, f.scanCount.get());
+            assertFalse(f.extraScan.await(1500, TimeUnit.MILLISECONDS),
+                    "Periodic HID scanning should remain disabled");
+
+            f.devices.set(List.of(f.device));
+            FxTestSupport.run(() -> {
+                f.poller.refreshControllers();
+                assertEquals(1, f.device.openCount);
+            });
+            f.devices.set(List.of());
+            FxTestSupport.run(() -> {
+                f.poller.refreshControllers();
+                assertEquals(1, f.device.closeCount);
+            });
+            assertEquals(3, f.scanCount.get());
+        } finally {
+            FxTestSupport.run(() -> f.poller.activateDevice(null, null, false));
+        }
     }
 
     @Test
@@ -288,6 +304,23 @@ class ControllerDeviceTest {
         ToggleFixture() { store.resetDefaults(); }
     }
 
+    private static class ScanFixture {
+        private final SpaceMouseDriver driver = new SpaceMouseDriver();
+        private final AtomicReference<List<HidDevice>> devices = new AtomicReference<>(List.of());
+        private final AtomicInteger scanCount = new AtomicInteger();
+        private final CountDownLatch extraScan = new CountDownLatch(1);
+        private final FakeDevice device = new FakeDevice("space-mouse-scanner") {
+            @Override public int getVendorId() { return 0x256f; }
+            @Override public int getUsagePage() { return 1; }
+            @Override public int getUsage() { return 8; }
+        };
+        private final ControllerPoller poller = new ControllerPoller(
+                new MappingStore(List.of(driver)), new RecordingExecutor(), List.of(driver), () -> {
+                    if (scanCount.incrementAndGet() > 1) extraScan.countDown();
+                    return devices.get();
+                });
+    }
+
     private static class RecordingExecutor extends InputActionExecutor {
         private int zoomCalls;
         private int rotationCalls;
@@ -308,25 +341,32 @@ class ControllerDeviceTest {
         }
     }
 
-    private static class FakeDevice extends HidDevice {
+    private static class FakeDevice implements HidDevice {
+        private final String path;
         private volatile boolean open;
         private int openCount;
         private int closeCount;
 
         FakeDevice(String path) {
-            super(info(path), null, new HidServicesSpecification());
+            this.path = path;
         }
 
-        private static HidDeviceInfoStructure info(String path) {
-            var info = new HidDeviceInfoStructure();
-            info.path = path;
-            return info;
-        }
-
+        @Override public String getPath() { return path; }
+        @Override public int getVendorId() { return 0; }
+        @Override public int getProductId() { return 0; }
+        @Override public int getUsagePage() { return 0; }
+        @Override public int getUsage() { return 0; }
+        @Override public int getInterfaceNumber() { return 0; }
+        @Override public String getProduct() { return "Test controller"; }
         @Override public boolean isOpen() { return open; }
         @Override public boolean open() { openCount++; open = true; return true; }
         @Override public void close() { closeCount++; open = false; }
         @Override public String getLastErrorMessage() { return ""; }
+        @Override public int write(byte[] payload, int length, byte reportId) { return length + 1; }
+        @Override public boolean equals(Object other) {
+            return other instanceof FakeDevice device && path.equals(device.path);
+        }
+        @Override public int hashCode() { return path.hashCode(); }
 
         @Override
         public int read(byte[] buffer, int timeout) {

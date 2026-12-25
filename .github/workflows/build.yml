@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - "main"
+    tags:
+      - "v*"
   pull_request:
     branches:
       - "main"
@@ -13,5 +15,39 @@ permissions:
   contents: read
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version alignment
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          FILE_VERSION=$(tr -d '\r\n' < VERSION)
+          FILE_VERSION=${FILE_VERSION%-SNAPSHOT}
+          TAG_VERSION=${GITHUB_REF_NAME#v}
+          if [[ -z "$FILE_VERSION" ]] || [[ "$TAG_VERSION" != "$FILE_VERSION" && "$TAG_VERSION" != "$FILE_VERSION"-* ]]; then
+            echo "Error: tag $TAG_VERSION does not match VERSION $FILE_VERSION"
+            exit 1
+          fi
   build:
-    uses: qupath/actions/.github/workflows/gradle.yml@main
+    needs: validate
+    uses: ./.github/workflows/controller-build.yml
+  create_release:
+    name: Create GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: controller-extension-jars
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.jar
+          fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, 'rc') || contains(github.ref_name, 'beta') }}
+          generate_release_notes: true
