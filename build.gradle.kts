@@ -29,6 +29,29 @@ dependencies {
     // Bundled into the fat jar
     implementation("org.hid4java:hid4java:0.8.0")
 
+    testImplementation("org.junit.jupiter:junit-jupiter:6.0.3")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+sourceSets.test {
+    compileClasspath += sourceSets.main.get().compileClasspath
+    runtimeClasspath += sourceSets.main.get().compileClasspath
+}
+
+tasks.test {
+    useJUnitPlatform()
+    systemProperty("java.util.prefs.PreferencesFactory", "qupath.ext.controller.mapping.InMemoryPreferencesFactory")
+}
+
+val manualHidScanTest = providers.gradleProperty("manualHidScanTest")
+    .map { it.toBooleanStrict() }
+    .orElse(false)
+
+tasks.processResources {
+    inputs.property("manualHidScanTest", manualHidScanTest)
+    if (manualHidScanTest.get()) {
+        from(layout.projectDirectory.dir("src").dir("scanTest").dir("resources"))
+    }
 }
 
 tasks.shadowJar {

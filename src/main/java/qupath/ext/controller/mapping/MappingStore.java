@@ -1,43 +1,88 @@
 package qupath.ext.controller.mapping;
 
 import javafx.application.Platform;
+import javafx.beans.property.DoubleProperty;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
-import javafx.beans.property.DoubleProperty;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import qupath.ext.controller.input.ControllerDriver;
 import qupath.lib.gui.prefs.PathPrefs;
 
+import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 
+/**
+ * Persists and exposes controller input→action mappings.
+ * <p>
+ * Each {@link ControllerDriver} provides its own default mappings.
+ * {@code MappingStore} is constructed with the full list of known drivers and
+ * delegates all device-specific knowledge to them.
+ */
 public class MappingStore {
 
+    private static final Logger logger = LoggerFactory.getLogger(MappingStore.class);
     private static final String SEPARATOR = "\\|";
-    private static final String PREF_KEY = "gamepad.mapping.v1";
+    private static final String PREF_KEY  = "gamepad.mapping.v1";
 
-    public static final double DEFAULT_POINTER_SENSITIVITY = 30.0;
-    public static final double DEFAULT_PAN_SENSITIVITY = 8.0;
+    public static final double DEFAULT_POINTER_SENSITIVITY  = 30.0;
+    public static final double DEFAULT_PAN_SENSITIVITY      = 8.0;
     public static final double DEFAULT_TOUCHPAD_SENSITIVITY = 8.0;
-    public static final double DEFAULT_ZOOM_SENSITIVITY = 18.0;
+    public static final double DEFAULT_ZOOM_SENSITIVITY     = 18.0;
+    public static final double DEFAULT_ROTATION_SENSITIVITY = 10.0;
+    public static final double DEFAULT_SLOWDOWN_FACTOR = 5.0;
 
     private static final javafx.beans.property.StringProperty serializedMappings =
-            PathPrefs.createPersistentPreference(PREF_KEY, defaultMappings());
+            PathPrefs.createPersistentPreference(PREF_KEY, "");
     private static final DoubleProperty pointerSensitivity =
-            PathPrefs.createPersistentPreference("gamepad.pointerSensitivity", DEFAULT_POINTER_SENSITIVITY);
+            PathPrefs.createPersistentPreference("gamepad.pointerSensitivity",  DEFAULT_POINTER_SENSITIVITY);
     private static final DoubleProperty panSensitivity =
-            PathPrefs.createPersistentPreference("gamepad.panSensitivity", DEFAULT_PAN_SENSITIVITY);
+            PathPrefs.createPersistentPreference("gamepad.panSensitivity",      DEFAULT_PAN_SENSITIVITY);
     private static final DoubleProperty touchpadSensitivity =
             PathPrefs.createPersistentPreference("gamepad.touchpadSensitivity", DEFAULT_TOUCHPAD_SENSITIVITY);
     private static final DoubleProperty zoomSensitivity =
-            PathPrefs.createPersistentPreference("gamepad.zoomSensitivity", DEFAULT_ZOOM_SENSITIVITY);
+            PathPrefs.createPersistentPreference("gamepad.zoomSensitivity",     DEFAULT_ZOOM_SENSITIVITY);
+    private static final DoubleProperty rotationSensitivity =
+            PathPrefs.createPersistentPreference("gamepad.rotationSensitivity", DEFAULT_ROTATION_SENSITIVITY);
+    private static final DoubleProperty pointerSlowdown =
+            PathPrefs.createPersistentPreference("gamepad.pointerSlowdown", DEFAULT_SLOWDOWN_FACTOR);
+    private static final DoubleProperty panSlowdown =
+            PathPrefs.createPersistentPreference("gamepad.panSlowdown", DEFAULT_SLOWDOWN_FACTOR);
+    private static final DoubleProperty touchpadSlowdown =
+            PathPrefs.createPersistentPreference("gamepad.touchpadSlowdown", DEFAULT_SLOWDOWN_FACTOR);
+    private static final DoubleProperty zoomSlowdown =
+            PathPrefs.createPersistentPreference("gamepad.zoomSlowdown", DEFAULT_SLOWDOWN_FACTOR);
+    private static final DoubleProperty rotationSlowdown =
+            PathPrefs.createPersistentPreference("gamepad.rotationSlowdown", DEFAULT_SLOWDOWN_FACTOR);
+
+    private final List<ControllerDriver> drivers;
     private final Map<String, ControllerMapping> mappings = new LinkedHashMap<>();
     private final ObservableList<ControllerMapping> observableMappings = FXCollections.observableArrayList();
     private final ReentrantReadWriteLock rwLock = new ReentrantReadWriteLock();
 
-    public MappingStore() {
+    /**
+     * @param drivers All drivers known to the application.  Their default
+     *                mappings are consulted at load time.
+     */
+    public MappingStore(List<ControllerDriver> drivers) {
+        this.drivers = List.copyOf(drivers);
+        pointerSlowdown.set(slowdownOrDefault(pointerSlowdown.get()));
+        panSlowdown.set(slowdownOrDefault(panSlowdown.get()));
+        touchpadSlowdown.set(slowdownOrDefault(touchpadSlowdown.get()));
+        zoomSlowdown.set(slowdownOrDefault(zoomSlowdown.get()));
+        rotationSlowdown.set(slowdownOrDefault(rotationSlowdown.get()));
+        // Seed the preference with combined driver defaults if it is blank
+        // (first run, or preference was cleared).
+        if (serializedMappings.get().isBlank())
+            serializedMappings.set(buildDefaultMappings(this.drivers));
         load();
     }
+
+    // ── Read / write ──────────────────────────────────────────────────────────
 
     public ControllerMapping getMapping(String inputId) {
         rwLock.readLock().lock();
@@ -48,25 +93,7 @@ public class MappingStore {
         }
     }
 
-    public ObservableList<ControllerMapping> mappings() {
-        return observableMappings;
-    }
-
-    public DoubleProperty pointerSensitivityProperty() {
-        return pointerSensitivity;
-    }
-
-    public DoubleProperty panSensitivityProperty() {
-        return panSensitivity;
-    }
-
-    public DoubleProperty touchpadSensitivityProperty() {
-        return touchpadSensitivity;
-    }
-
-    public DoubleProperty zoomSensitivityProperty() {
-        return zoomSensitivity;
-    }
+    public ObservableList<ControllerMapping> mappings() { return observableMappings; }
 
     public void putMapping(ControllerMapping mapping) {
         rwLock.writeLock().lock();
@@ -83,7 +110,8 @@ public class MappingStore {
         rwLock.writeLock().lock();
         try {
             if (!mappings.containsKey(inputId)) {
-                mappings.put(inputId, new ControllerMapping(inputId, inputName, ControllerMapping.ActionType.NONE, ""));
+                mappings.put(inputId, new ControllerMapping(inputId, inputName,
+                        ControllerMapping.ActionType.NONE, ""));
                 notifyObservers();
                 save();
             }
@@ -92,16 +120,33 @@ public class MappingStore {
         }
     }
 
+    // ── Sensitivity properties ────────────────────────────────────────────────
+
+    public DoubleProperty pointerSensitivityProperty()  { return pointerSensitivity; }
+    public DoubleProperty panSensitivityProperty()      { return panSensitivity; }
+    public DoubleProperty touchpadSensitivityProperty() { return touchpadSensitivity; }
+    public DoubleProperty zoomSensitivityProperty()     { return zoomSensitivity; }
+    public DoubleProperty rotationSensitivityProperty() { return rotationSensitivity; }
+    public DoubleProperty pointerSlowdownProperty()    { return pointerSlowdown; }
+    public DoubleProperty panSlowdownProperty()        { return panSlowdown; }
+    public DoubleProperty touchpadSlowdownProperty()   { return touchpadSlowdown; }
+    public DoubleProperty zoomSlowdownProperty()       { return zoomSlowdown; }
+    public DoubleProperty rotationSlowdownProperty()   { return rotationSlowdown; }
+
+    // ── Reset / profiles ─────────────────────────────────────────────────────
+
     public void resetDefaults() {
         rwLock.writeLock().lock();
         try {
-            serializedMappings.set(defaultMappings());
+            serializedMappings.set(buildDefaultMappings(drivers));
             load();
             Platform.runLater(() -> {
                 pointerSensitivity.set(DEFAULT_POINTER_SENSITIVITY);
                 panSensitivity.set(DEFAULT_PAN_SENSITIVITY);
                 touchpadSensitivity.set(DEFAULT_TOUCHPAD_SENSITIVITY);
                 zoomSensitivity.set(DEFAULT_ZOOM_SENSITIVITY);
+                rotationSensitivity.set(DEFAULT_ROTATION_SENSITIVITY);
+                resetSlowdowns();
             });
         } finally {
             rwLock.writeLock().unlock();
@@ -115,8 +160,10 @@ public class MappingStore {
                     .map(ControllerProfile.ProfileMapping::from)
                     .toList();
             return new ControllerProfile(name,
-                    pointerSensitivity.get(), panSensitivity.get(), zoomSensitivity.get(),
-                    touchpadSensitivity.get(),
+                    pointerSensitivity.get(), panSensitivity.get(),
+                    zoomSensitivity.get(), touchpadSensitivity.get(), rotationSensitivity.get(),
+                    new ControllerProfile.PrecisionSettings(pointerSlowdown.get(), panSlowdown.get(),
+                            touchpadSlowdown.get(), zoomSlowdown.get(), rotationSlowdown.get()),
                     profileMappings);
         } finally {
             rwLock.readLock().unlock();
@@ -129,16 +176,51 @@ public class MappingStore {
             pointerSensitivity.set(profile.pointerSensitivity());
             panSensitivity.set(profile.panSensitivity());
             zoomSensitivity.set(profile.zoomSensitivity());
-            touchpadSensitivity.set(profile.touchpadSensitivity() != null ? profile.touchpadSensitivity() : 8.0);
+            touchpadSensitivity.set(profile.touchpadSensitivity() != null
+                    ? profile.touchpadSensitivity() : DEFAULT_TOUCHPAD_SENSITIVITY);
+            rotationSensitivity.set(profile.rotationSensitivity() != null
+                    ? profile.rotationSensitivity() : DEFAULT_ROTATION_SENSITIVITY);
+            var precision = profile.precisionSettings();
+            pointerSlowdown.set(slowdownOrDefault(precision == null ? null : precision.pointer()));
+            panSlowdown.set(slowdownOrDefault(precision == null ? null : precision.pan()));
+            touchpadSlowdown.set(slowdownOrDefault(precision == null ? null : precision.touchpad()));
+            zoomSlowdown.set(slowdownOrDefault(precision == null ? null : precision.zoom()));
+            rotationSlowdown.set(slowdownOrDefault(precision == null ? null : precision.rotation()));
         });
+    }
+
+    private static double slowdownOrDefault(Double value) {
+        if (value == null) return DEFAULT_SLOWDOWN_FACTOR;
+        if (!Double.isFinite(value) || value < 1 || value > 5) {
+            logger.warn("Invalid slowdown factor {}; using the default", value);
+            return DEFAULT_SLOWDOWN_FACTOR;
+        }
+        return Math.round(value * 4) / 4.0;
+    }
+
+    public void resetSlowdowns() {
+        pointerSlowdown.set(DEFAULT_SLOWDOWN_FACTOR);
+        panSlowdown.set(DEFAULT_SLOWDOWN_FACTOR);
+        touchpadSlowdown.set(DEFAULT_SLOWDOWN_FACTOR);
+        zoomSlowdown.set(DEFAULT_SLOWDOWN_FACTOR);
+        rotationSlowdown.set(DEFAULT_SLOWDOWN_FACTOR);
     }
 
     public void applyProfileMappings(ControllerProfile profile) {
         rwLock.writeLock().lock();
         try {
             mappings.clear();
-            for (var pm : profile.mappings())
-                mappings.put(pm.inputId(), pm.toControllerMapping());
+            for (var pm : profile.mappings()) {
+                var mapping = pm.toControllerMapping();
+                var name = drivers.stream()
+                        .flatMap(driver -> driver.inputs().stream())
+                        .filter(input -> input.id().equals(mapping.inputId()))
+                        .map(input -> input.displayName())
+                        .findFirst()
+                        .orElse(mapping.inputName());
+                mappings.put(mapping.inputId(), new ControllerMapping(
+                        mapping.inputId(), name, mapping.actionType(), mapping.actionValue()));
+            }
             // Profiles saved before an input existed (e.g. Xbox support) get its default
             addDefaultMappingsIfMissing();
             notifyObservers();
@@ -148,21 +230,21 @@ public class MappingStore {
         }
     }
 
+    // ── Internal ──────────────────────────────────────────────────────────────
+
     private void notifyObservers() {
-        var snapshot = java.util.List.copyOf(mappings.values());
+        var snapshot = List.copyOf(mappings.values());
         Platform.runLater(() -> observableMappings.setAll(snapshot));
     }
 
     private void load() {
-        // Must be called while holding the write lock (or during construction before threads start).
+        // Must be called while holding the write lock (or during construction).
         mappings.clear();
         var lines = serializedMappings.get().split("\\R");
         for (var line : lines) {
-            if (line.isBlank())
-                continue;
+            if (line.isBlank()) continue;
             var parts = line.split(SEPARATOR, -1);
-            if (parts.length < 4)
-                continue;
+            if (parts.length < 4) continue;
             try {
                 var mapping = new ControllerMapping(
                         unescape(parts[0]),
@@ -175,90 +257,43 @@ public class MappingStore {
             }
         }
         addDefaultMappingsIfMissing();
-        var snapshot = java.util.List.copyOf(mappings.values());
+        var snapshot = List.copyOf(mappings.values());
         Platform.runLater(() -> observableMappings.setAll(snapshot));
         save();
     }
 
     private void save() {
         serializedMappings.set(mappings.values().stream()
-                .map(mapping -> String.join("|",
-                        escape(mapping.inputId()),
-                        escape(mapping.inputName()),
-                        mapping.actionType().name(),
-                        escape(mapping.actionValue())))
+                .map(m -> String.join("|",
+                        escape(m.inputId()),
+                        escape(m.inputName()),
+                        m.actionType().name(),
+                        escape(m.actionValue())))
                 .collect(Collectors.joining("\n")));
     }
 
-    private static String defaultMappings() {
-        return String.join("\n",
-                "dualsense.cross|Cross button|MOUSE_BUTTON|Left",
-                "dualsense.circle|Circle button|QUPATH_UNDO|",
-                "dualsense.square|Square button|MOUSE_BUTTON|Right",
-                "dualsense.triangle|Triangle button|MOUSE_SHIFT_RIGHT_CLICK|",
-                "dualsense.l1|Left bumper (L1)|QUPATH_ZOOM_OUT|",
-                "dualsense.r1|Right bumper (R1)|QUPATH_ZOOM_IN|",
-                "dualsense.l2|Left trigger (L2)|QUPATH_TOOL_PREVIOUS|",
-                "dualsense.r2|Right trigger (R2)|QUPATH_TOOL_NEXT|",
-                "dualsense.l2_axis|L2 trigger analog|NONE|",
-                "dualsense.r2_axis|R2 trigger analog|NONE|",
-                "dualsense.create|Create button|QUPATH_COMMAND|File > Export snapshot... > Main window screenshot...",
-                "dualsense.touchpad|Touch pad press|NONE|",
-                "dualsense.touchpad_left|Touch pad left press|QUPATH_TOGGLE_SIDEBAR|",
-                "dualsense.touchpad_middle|Touch pad middle press|NONE|",
-                "dualsense.touchpad_bottom|Touch pad bottom press|QUPATH_COMMAND|Measure > Show detection measurements",
-                "dualsense.touchpad_right|Touch pad right press|QUPATH_SLIDE_OVERVIEW|",
-                "dualsense.l3|Left stick click (L3)|QUPATH_COMMAND|View > Zoom > Zoom to fit",
-                "dualsense.r3|Right stick click (R3)|CONTROLLER_TOGGLE_PAN_SPEED|",
-                "dualsense.mic_mute|Mute button|CONTROLLER_TOGGLE_INPUT|",
-                "dualsense.options|Options button|QUPATH_COMMAND|File > Save As...",
-                "dualsense.ps|PS button|NONE|",
-                "dualsense.dpad_up|D-pad up|QUPATH_SHOW_ANNOTATIONS|",
-                "dualsense.dpad_down|D-pad down|QUPATH_FILL_ANNOTATIONS|",
-                "dualsense.dpad_left|D-pad left|QUPATH_SHOW_DETECTIONS|",
-                "dualsense.dpad_right|D-pad right|QUPATH_FILL_DETECTIONS|",
-                "dualsense.left_x|Left joystick horizontal|MOUSE_MOVE_X|",
-                "dualsense.left_y|Left joystick vertical|MOUSE_MOVE_Y|",
-                "dualsense.right_x|Right joystick horizontal|QUPATH_PAN_X|",
-                "dualsense.right_y|Right joystick vertical|QUPATH_PAN_Y|",
-                "dualsense.touchpad_swipe_x|Touch pad swipe horizontal|QUPATH_PAN_X|",
-                "dualsense.touchpad_swipe_y|Touch pad swipe vertical|QUPATH_PAN_Y|",
-                "xbox360.a|A button|MOUSE_BUTTON|Left",
-                "xbox360.b|B button|QUPATH_UNDO|",
-                "xbox360.x|X button|MOUSE_BUTTON|Right",
-                "xbox360.y|Y button|MOUSE_SHIFT_RIGHT_CLICK|",
-                "xbox360.lb|Left bumper (LB)|QUPATH_TOOL_PREVIOUS|",
-                "xbox360.rb|Right bumper (RB)|QUPATH_TOOL_NEXT|",
-                "xbox360.lt|Left trigger (LT)|QUPATH_ZOOM_OUT|",
-                "xbox360.rt|Right trigger (RT)|QUPATH_ZOOM_IN|",
-                "xbox360.lt_axis|LT trigger analog|NONE|",
-                "xbox360.rt_axis|RT trigger analog|NONE|",
-                "xbox360.back|Back button|QUPATH_COMMAND|File > Export snapshot... > Main window screenshot...",
-                "xbox360.start|Start button|QUPATH_COMMAND|File > Save As...",
-                "xbox360.guide|Guide button|CONTROLLER_TOGGLE_INPUT|",
-                "xbox360.ls|Left stick click (LS)|QUPATH_COMMAND|View > Zoom > Zoom to fit",
-                "xbox360.rs|Right stick click (RS)|CONTROLLER_TOGGLE_PAN_SPEED|",
-                "xbox360.dpad_up|D-pad up|QUPATH_SHOW_ANNOTATIONS|",
-                "xbox360.dpad_down|D-pad down|QUPATH_FILL_ANNOTATIONS|",
-                "xbox360.dpad_left|D-pad left|QUPATH_SHOW_DETECTIONS|",
-                "xbox360.dpad_right|D-pad right|QUPATH_FILL_DETECTIONS|",
-                "xbox360.left_x|Left joystick horizontal|MOUSE_MOVE_X|",
-                "xbox360.left_y|Left joystick vertical|MOUSE_MOVE_Y|",
-                "xbox360.right_x|Right joystick horizontal|QUPATH_PAN_X|",
-                "xbox360.right_y|Right joystick vertical|QUPATH_PAN_Y|");
+    private void addDefaultMappingsIfMissing() {
+        for (var driver : drivers) {
+            for (var line : driver.defaultMappingLines()) {
+                var parts = line.split(SEPARATOR, -1);
+                if (parts.length != 4)
+                    throw new IllegalArgumentException("Invalid default mapping: " + line);
+                var inputId = unescape(parts[0]);
+                if (mappings.containsKey(inputId)) continue;
+                mappings.put(inputId, new ControllerMapping(
+                        inputId,
+                        unescape(parts[1]),
+                        ControllerMapping.ActionType.valueOf(parts[2]),
+                        unescape(parts[3])));
+            }
+        }
     }
 
-    private void addDefaultMappingsIfMissing() {
-        for (var line : defaultMappings().split("\\R")) {
-            var parts = line.split(SEPARATOR, -1);
-            if (parts.length < 4 || mappings.containsKey(unescape(parts[0])))
-                continue;
-            mappings.put(unescape(parts[0]), new ControllerMapping(
-                    unescape(parts[0]),
-                    unescape(parts[1]),
-                    ControllerMapping.ActionType.valueOf(parts[2]),
-                    unescape(parts[3])));
-        }
+    /** Concatenate all drivers' default mapping lines into one block. */
+    private static String buildDefaultMappings(Collection<ControllerDriver> drivers) {
+        return drivers.stream()
+                .flatMap(d -> d.defaultMappingLines().stream())
+                .collect(Collectors.joining("\n"));
     }
 
     private static String escape(String value) {

@@ -21,6 +21,12 @@
                             <tooltip><Tooltip text="Scan for connected controllers"/></tooltip>
                         </Button>
                         <Button fx:id="resetButton" text="Reset" onAction="#onReset"/>
+                        <Label text="Orange outline: recent input">
+                            <tooltip><Tooltip text="Shows recently received input, including disabled mappings"/></tooltip>
+                        </Label>
+                        <CheckBox fx:id="diagnosticsCheckBox" text="Log HID diagnostics">
+                            <tooltip><Tooltip text="Log device IDs, report timing, motion and button data for troubleshooting"/></tooltip>
+                        </CheckBox>
                     </HBox>
                 </top>
                 <center>
@@ -67,38 +73,80 @@
     <!-- Advanced tab -->
     <Tab text="Advanced">
         <content>
+          <ScrollPane fitToWidth="true" hbarPolicy="NEVER">
+            <content>
             <VBox spacing="12">
                 <padding><Insets top="16" right="16" bottom="16" left="16"/></padding>
-                <HBox spacing="6">
-                    <Label text="Pointer sensitivity" prefWidth="150.0">
-                        <tooltip><Tooltip text="Speed of cursor movement driven by a stick or axis"/></tooltip>
-                    </Label>
-                    <Slider fx:id="pointerSlider" min="4" max="56" blockIncrement="2" prefWidth="150.0"/>
-                    <Label fx:id="pointerValueLabel" prefWidth="24.0"/>
-                </HBox>
-                <HBox spacing="6">
-                    <Label text="Pan sensitivity" prefWidth="150.0">
-                        <tooltip><Tooltip text="Speed of panning driven by a stick or axis"/></tooltip>
-                    </Label>
-                    <Slider fx:id="panSlider" min="1" max="15" blockIncrement="2" prefWidth="150.0"/>
-                    <Label fx:id="panValueLabel" prefWidth="24.0"/>
-                </HBox>
-                <HBox spacing="6">
-                    <Label text="Touch pad sensitivity" prefWidth="150.0">
-                        <tooltip><Tooltip text="Speed of panning driven by a touch pad swipe"/></tooltip>
-                    </Label>
-                    <Slider fx:id="touchpadSlider" min="1" max="15" blockIncrement="2" prefWidth="150.0"/>
-                    <Label fx:id="touchpadValueLabel" prefWidth="24.0"/>
-                </HBox>
-                <HBox spacing="6">
-                    <Label text="Zoom sensitivity" prefWidth="150.0">
-                        <tooltip><Tooltip text="Speed of zooming driven by a button"/></tooltip>
-                    </Label>
-                    <Slider fx:id="zoomSlider" min="1" max="35" blockIncrement="2" prefWidth="150.0"/>
-                    <Label fx:id="zoomValueLabel" prefWidth="24.0"/>
-                </HBox>
+                <VBox spacing="12">
+                    <TitledPane text="Normal speed" collapsible="false">
+                        <content>
+                            <VBox spacing="8">
+                                <padding><Insets top="8" right="8" bottom="8" left="8"/></padding>
+                                <HBox spacing="6" alignment="CENTER_LEFT">
+                                    <Label text="Pointer sensitivity" prefWidth="135"/>
+                                    <Slider fx:id="pointerSlider" min="4" max="112" blockIncrement="2" prefWidth="150"/>
+                                    <Label fx:id="pointerValueLabel" prefWidth="55"/>
+                                </HBox>
+                                <HBox spacing="6" alignment="CENTER_LEFT">
+                                    <Label text="Pan sensitivity" prefWidth="135"/>
+                                    <Slider fx:id="panSlider" min="1" max="30" blockIncrement="2" prefWidth="150"/>
+                                    <Label fx:id="panValueLabel" prefWidth="42"/>
+                                </HBox>
+                                <HBox spacing="6" alignment="CENTER_LEFT">
+                                    <Label text="Touch pad sensitivity" prefWidth="135"/>
+                                    <Slider fx:id="touchpadSlider" min="1" max="30" blockIncrement="2" prefWidth="150"/>
+                                    <Label fx:id="touchpadValueLabel" prefWidth="42"/>
+                                </HBox>
+                                <HBox spacing="6" alignment="CENTER_LEFT">
+                                    <Label text="Zoom sensitivity" prefWidth="135"/>
+                                    <Slider fx:id="zoomSlider" min="1" max="70" blockIncrement="2" prefWidth="150"/>
+                                    <Label fx:id="zoomValueLabel" prefWidth="42"/>
+                                </HBox>
+                                <HBox spacing="6" alignment="CENTER_LEFT">
+                                    <Label text="Rotation sensitivity" prefWidth="135"/>
+                                    <Slider fx:id="rotationSlider" min="1" max="20" blockIncrement="1" prefWidth="150"/>
+                                    <Label fx:id="rotationValueLabel" prefWidth="42"/>
+                                </HBox>
+                            </VBox>
+                        </content>
+                    </TitledPane>
+                    <TitledPane text="Slowdown factor (Precision mode)" collapsible="false">
+                        <content>
+                            <VBox spacing="8">
+                                <padding><Insets top="8" right="8" bottom="8" left="8"/></padding>
+                                <HBox spacing="6" alignment="CENTER_LEFT">
+                                    <Label text="Pointer sensitivity" prefWidth="135"/>
+                                    <Slider fx:id="pointerSlowdownSlider" min="1" max="5" blockIncrement="0.25" majorTickUnit="1" minorTickCount="3" snapToTicks="true" prefWidth="150"/>
+                                    <Label fx:id="pointerSlowdownLabel" prefWidth="42"/>
+                                </HBox>
+                                <HBox spacing="6" alignment="CENTER_LEFT">
+                                    <Label text="Pan sensitivity" prefWidth="135"/>
+                                    <Slider fx:id="panSlowdownSlider" min="1" max="5" blockIncrement="0.25" majorTickUnit="1" minorTickCount="3" snapToTicks="true" prefWidth="150"/>
+                                    <Label fx:id="panSlowdownLabel" prefWidth="42"/>
+                                </HBox>
+                                <HBox spacing="6" alignment="CENTER_LEFT">
+                                    <Label text="Touch pad sensitivity" prefWidth="135"/>
+                                    <Slider fx:id="touchpadSlowdownSlider" min="1" max="5" blockIncrement="0.25" majorTickUnit="1" minorTickCount="3" snapToTicks="true" prefWidth="150"/>
+                                    <Label fx:id="touchpadSlowdownLabel" prefWidth="42"/>
+                                </HBox>
+                                <HBox spacing="6" alignment="CENTER_LEFT">
+                                    <Label text="Zoom sensitivity" prefWidth="135"/>
+                                    <Slider fx:id="zoomSlowdownSlider" min="1" max="5" blockIncrement="0.25" majorTickUnit="1" minorTickCount="3" snapToTicks="true" prefWidth="150"/>
+                                    <Label fx:id="zoomSlowdownLabel" prefWidth="42"/>
+                                </HBox>
+                                <HBox spacing="6" alignment="CENTER_LEFT">
+                                    <Label text="Rotation sensitivity" prefWidth="135"/>
+                                    <Slider fx:id="rotationSlowdownSlider" min="1" max="5" blockIncrement="0.25" majorTickUnit="1" minorTickCount="3" snapToTicks="true" prefWidth="150"/>
+                                    <Label fx:id="rotationSlowdownLabel" prefWidth="42"/>
+                                </HBox>
+                            </VBox>
+                        </content>
+                    </TitledPane>
+                </VBox>
                 <Button fx:id="resetSensitivityButton" text="Reset" onAction="#onResetSensitivity"/>
             </VBox>
+            </content>
+          </ScrollPane>
         </content>
     </Tab>
 </fx:root>

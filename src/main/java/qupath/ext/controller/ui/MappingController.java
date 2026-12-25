@@ -3,9 +3,14 @@ package qupath.ext.controller.ui;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
+import javafx.collections.ObservableSet;
+import javafx.collections.SetChangeListener;
+import javafx.collections.WeakSetChangeListener;
 import javafx.collections.transformation.FilteredList;
+import javafx.collections.transformation.SortedList;
 import javafx.fxml.FXML;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
@@ -13,6 +18,7 @@ import javafx.scene.control.Slider;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
@@ -27,9 +33,10 @@ import qupath.ext.controller.mapping.ProfileStore;
 import qupath.lib.gui.QuPathGUI;
 
 import java.io.IOException;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.function.Consumer;
-import java.util.stream.Collectors;
 
 public class MappingController extends TabPane {
 
@@ -43,6 +50,7 @@ public class MappingController extends TabPane {
     // ── FXML fields ───────────────────────────────────────────────────────────
 
     @FXML private Label deviceLabel;
+    @FXML private CheckBox diagnosticsCheckBox;
     @FXML private TableView<ControllerMapping> table;
     @FXML private TableColumn<ControllerMapping, String> inputColumn;
     @FXML private TableColumn<ControllerMapping, ControllerMapping> actionColumn;
@@ -56,10 +64,22 @@ public class MappingController extends TabPane {
     @FXML private Slider panSlider;
     @FXML private Slider touchpadSlider;
     @FXML private Slider zoomSlider;
+    @FXML private Slider rotationSlider;
     @FXML private Label pointerValueLabel;
     @FXML private Label panValueLabel;
     @FXML private Label touchpadValueLabel;
     @FXML private Label zoomValueLabel;
+    @FXML private Label rotationValueLabel;
+    @FXML private Slider pointerSlowdownSlider;
+    @FXML private Slider panSlowdownSlider;
+    @FXML private Slider touchpadSlowdownSlider;
+    @FXML private Slider zoomSlowdownSlider;
+    @FXML private Slider rotationSlowdownSlider;
+    @FXML private Label pointerSlowdownLabel;
+    @FXML private Label panSlowdownLabel;
+    @FXML private Label touchpadSlowdownLabel;
+    @FXML private Label zoomSlowdownLabel;
+    @FXML private Label rotationSlowdownLabel;
 
     // ── Constructor ───────────────────────────────────────────────────────────
 
@@ -78,11 +98,19 @@ public class MappingController extends TabPane {
 
     private void configureTable() {
         var filtered = new FilteredList<>(poller.mappingStore().mappings());
-        table.setItems(filtered);
+        var driverOrder = new SortedList<>(filtered);
+        var sorted = new SortedList<>(driverOrder);
+        sorted.comparatorProperty().bind(table.comparatorProperty());
+        table.setItems(sorted);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
+        table.setRowFactory(ignored -> createActivityRow(poller.recentInputs()));
         Runnable updateFilter = () -> {
-            var ids = poller.inputs().stream().map(ControllerInput::id).collect(Collectors.toSet());
-            filtered.setPredicate(m -> ids.contains(m.inputId()));
+            var inputOrder = new HashMap<String, Integer>();
+            for (int i = 0; i < poller.inputs().size(); i++)
+                inputOrder.putIfAbsent(poller.inputs().get(i).id(), i);
+            filtered.setPredicate(m -> inputOrder.containsKey(m.inputId()));
+            driverOrder.setComparator(Comparator.comparingInt(
+                    m -> inputOrder.getOrDefault(m.inputId(), Integer.MAX_VALUE)));
             table.refresh();
         };
         poller.inputs().addListener((javafx.collections.ListChangeListener<ControllerInput>) c -> updateFilter.run());
@@ -106,6 +134,33 @@ public class MappingController extends TabPane {
 
         deviceLabel.textProperty().bind(poller.deviceNameProperty());
         deviceLabel.setStyle("-fx-opacity: 0.72;");
+        diagnosticsCheckBox.selectedProperty().addListener((obs, old, selected) ->
+                poller.setHidDiagnosticsEnabled(selected));
+    }
+
+    static TableRow<ControllerMapping> createActivityRow(ObservableSet<String> recentInputs) {
+        return new TableRow<>() {
+            private final SetChangeListener<String> activityListener = change -> updateActivity();
+            private final WeakSetChangeListener<String> weakActivityListener =
+                    new WeakSetChangeListener<>(activityListener);
+
+            {
+                recentInputs.addListener(weakActivityListener);
+            }
+
+            @Override
+            protected void updateItem(ControllerMapping mapping, boolean empty) {
+                super.updateItem(mapping, empty);
+                updateActivity();
+            }
+
+            private void updateActivity() {
+                var mapping = getItem();
+                var active = !isEmpty() && mapping != null
+                        && recentInputs.contains(mapping.inputId());
+                setStyle(active ? "-fx-border-color: #e69b00; -fx-border-width: 2;" : "");
+            }
+        };
     }
 
     @FXML
@@ -206,17 +261,34 @@ public class MappingController extends TabPane {
     // ── Advanced tab wiring ───────────────────────────────────────────────────
 
     private void configureSensitivity() {
-        bindSlider(pointerSlider, pointerValueLabel, poller.mappingStore().pointerSensitivityProperty());
-        bindSlider(panSlider, panValueLabel, poller.mappingStore().panSensitivityProperty());
-        bindSlider(touchpadSlider, touchpadValueLabel, poller.mappingStore().touchpadSensitivityProperty());
-        bindSlider(zoomSlider, zoomValueLabel, poller.mappingStore().zoomSensitivityProperty());
+        var store = poller.mappingStore();
+        bindSlider(pointerSlider, pointerValueLabel, store.pointerSensitivityProperty(), false);
+        bindSlider(panSlider, panValueLabel, store.panSensitivityProperty(), false);
+        bindSlider(touchpadSlider, touchpadValueLabel, store.touchpadSensitivityProperty(), false);
+        bindSlider(zoomSlider, zoomValueLabel, store.zoomSensitivityProperty(), false);
+        bindSlider(rotationSlider, rotationValueLabel, store.rotationSensitivityProperty(), false);
+        bindSlider(pointerSlowdownSlider, pointerSlowdownLabel, store.pointerSlowdownProperty(), true);
+        bindSlider(panSlowdownSlider, panSlowdownLabel, store.panSlowdownProperty(), true);
+        bindSlider(touchpadSlowdownSlider, touchpadSlowdownLabel, store.touchpadSlowdownProperty(), true);
+        bindSlider(zoomSlowdownSlider, zoomSlowdownLabel, store.zoomSlowdownProperty(), true);
+        bindSlider(rotationSlowdownSlider, rotationSlowdownLabel, store.rotationSlowdownProperty(), true);
     }
 
     private void bindSlider(Slider slider, Label valueLabel,
-                             javafx.beans.property.DoubleProperty property) {
-        slider.valueProperty().bindBidirectional(property);
-        valueLabel.setText(String.valueOf((int) slider.getValue()));
-        slider.valueProperty().addListener((obs, o, v) -> valueLabel.setText(String.valueOf(v.intValue())));
+                            javafx.beans.property.DoubleProperty property, boolean quarterSteps) {
+        slider.setValue(property.get());
+        valueLabel.setText(String.format("%.2f", slider.getValue()));
+        property.addListener((obs, oldValue, newValue) ->
+                slider.setValue(newValue.doubleValue()));
+        slider.valueProperty().addListener((obs, oldValue, newValue) -> {
+            var value = quarterSteps ? Math.round(newValue.doubleValue() * 4) / 4.0 : newValue.doubleValue();
+            if (value != newValue.doubleValue()) {
+                slider.setValue(value);
+                return;
+            }
+            valueLabel.setText(String.format("%.2f", value));
+            property.set(value);
+        });
     }
 
     @FXML
@@ -225,6 +297,8 @@ public class MappingController extends TabPane {
         poller.mappingStore().panSensitivityProperty().set(MappingStore.DEFAULT_PAN_SENSITIVITY);
         poller.mappingStore().touchpadSensitivityProperty().set(MappingStore.DEFAULT_TOUCHPAD_SENSITIVITY);
         poller.mappingStore().zoomSensitivityProperty().set(MappingStore.DEFAULT_ZOOM_SENSITIVITY);
+        poller.mappingStore().rotationSensitivityProperty().set(MappingStore.DEFAULT_ROTATION_SENSITIVITY);
+        poller.mappingStore().resetSlowdowns();
     }
 
     // ── Inline action cell ────────────────────────────────────────────────────
@@ -287,6 +361,7 @@ public class MappingController extends TabPane {
             private final TextField textField = new TextField();
             private final ComboBox<String> mouseButtonBox = new ComboBox<>();
             private final ComboBox<String> mouseWheelBox = new ComboBox<>();
+            private final ComboBox<String> toggleDefaultBox = new ComboBox<>();
             private final ComboBox<String> commandBox = new ComboBox<>();
             private boolean updating = false;
             private ControllerMapping editingMapping = null;
@@ -306,6 +381,12 @@ public class MappingController extends TabPane {
                 mouseWheelBox.getItems().setAll("Up", "Down");
                 mouseWheelBox.setMaxWidth(Double.MAX_VALUE);
                 mouseWheelBox.valueProperty().addListener(
+                        (obs, o, n) -> { if (!updating && n != null) commitValue(n); });
+
+                toggleDefaultBox.getItems().setAll(
+                        ControllerMapping.TOGGLE_DEFAULT_ON, ControllerMapping.TOGGLE_DEFAULT_OFF);
+                toggleDefaultBox.setMaxWidth(Double.MAX_VALUE);
+                toggleDefaultBox.valueProperty().addListener(
                         (obs, o, n) -> { if (!updating && n != null) commitValue(n); });
 
                 commandBox.setEditable(true);
@@ -352,6 +433,19 @@ public class MappingController extends TabPane {
                             var val = normalise(mapping.actionValue(), "up");
                             mouseWheelBox.setValue(val);
                             setGraphic(mouseWheelBox);
+                            if (mapping.actionValue().isBlank()) commitValue(val);
+                        } else if (type == ControllerMapping.ActionType.SPACEMOUSE_TOGGLE_ZOOM
+                                || type == ControllerMapping.ActionType.SPACEMOUSE_TOGGLE_ROTATE
+                                || type == ControllerMapping.ActionType.CONTROLLER_TOGGLE_PAN_SPEED) {
+                            var speedToggle = type == ControllerMapping.ActionType.CONTROLLER_TOGGLE_PAN_SPEED;
+                            toggleDefaultBox.getItems().setAll(speedToggle
+                                    ? List.of(ControllerMapping.SPEED_DEFAULT_FAST, ControllerMapping.SPEED_DEFAULT_PRECISE)
+                                    : List.of(ControllerMapping.TOGGLE_DEFAULT_ON, ControllerMapping.TOGGLE_DEFAULT_OFF));
+                            var val = mapping.actionValue().isBlank()
+                                    ? (speedToggle ? ControllerMapping.SPEED_DEFAULT_FAST : ControllerMapping.TOGGLE_DEFAULT_ON)
+                                    : mapping.actionValue();
+                            toggleDefaultBox.setValue(val);
+                            setGraphic(toggleDefaultBox);
                             if (mapping.actionValue().isBlank()) commitValue(val);
                         } else if (type == ControllerMapping.ActionType.QUPATH_COMMAND) {
                             if (commandBox.getItems().isEmpty()) populateCommandBox(commandBox);
@@ -414,6 +508,11 @@ public class MappingController extends TabPane {
                 ControllerMapping.ActionType.QUPATH_PAN_Y,
                 ControllerMapping.ActionType.QUPATH_ZOOM_IN,
                 ControllerMapping.ActionType.QUPATH_ZOOM_OUT,
+                ControllerMapping.ActionType.QUPATH_ROTATE_90_CLOCKWISE,
+                ControllerMapping.ActionType.SPACEMOUSE_ZOOM,
+                ControllerMapping.ActionType.SPACEMOUSE_ROTATE,
+                ControllerMapping.ActionType.SPACEMOUSE_TOGGLE_ZOOM,
+                ControllerMapping.ActionType.SPACEMOUSE_TOGGLE_ROTATE,
                 ControllerMapping.ActionType.QUPATH_TOOL_NEXT,
                 ControllerMapping.ActionType.QUPATH_TOOL_PREVIOUS,
                 ControllerMapping.ActionType.QUPATH_UNDO,
@@ -422,6 +521,7 @@ public class MappingController extends TabPane {
                 ControllerMapping.ActionType.QUPATH_SHOW_ANNOTATION_NAMES,
                 ControllerMapping.ActionType.QUPATH_SHOW_DETECTIONS,
                 ControllerMapping.ActionType.QUPATH_FILL_DETECTIONS,
+                ControllerMapping.ActionType.QUPATH_TOGGLE_PIXEL_CLASSIFICATION,
                 ControllerMapping.ActionType.QUPATH_COMMAND);
     }
 
@@ -431,6 +531,8 @@ public class MappingController extends TabPane {
             case KEY -> "text";
             case MOUSE_BUTTON -> "mouseButton";
             case MOUSE_WHEEL -> "mouseWheel";
+            case SPACEMOUSE_TOGGLE_ZOOM, SPACEMOUSE_TOGGLE_ROTATE -> "spaceMouseToggle";
+            case CONTROLLER_TOGGLE_PAN_SPEED -> "navigationSpeedToggle";
             case QUPATH_COMMAND -> "command";
             default -> "none";
         };

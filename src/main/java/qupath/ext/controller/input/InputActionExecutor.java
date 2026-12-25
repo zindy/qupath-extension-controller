@@ -1,7 +1,6 @@
 package qupath.ext.controller.input;
 
 import javafx.application.Platform;
-import javafx.beans.property.DoubleProperty;
 import javafx.collections.ListChangeListener;
 import javafx.scene.input.KeyCode;
 import javafx.stage.Popup;
@@ -12,13 +11,16 @@ import jfxtras.scene.layout.CircularPane;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import qupath.ext.controller.mapping.ControllerMapping;
+import qupath.ext.controller.mapping.MappingStore;
 import qupath.lib.gui.QuPathGUI;
+import qupath.lib.gui.viewer.OverlayOptions;
 
 import java.awt.AWTException;
 import java.awt.MouseInfo;
 import java.awt.Robot;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
+import java.awt.geom.Point2D;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -29,12 +31,11 @@ public class InputActionExecutor {
 
     private static final Logger logger = LoggerFactory.getLogger(InputActionExecutor.class);
     private final QuPathGUI qupath;
-    private final DoubleProperty pointerSensitivity;
-    private final DoubleProperty panSensitivity;
-    private final DoubleProperty touchpadSensitivity;
-    private final DoubleProperty zoomSensitivity;
+    private final MappingStore mappingStore;
+    private volatile boolean preciseNavigation;
     private final Robot robot;
     private final Set<Integer> heldKeys = new HashSet<>();
+    private final Set<Integer> heldMouseButtons = new HashSet<>();
     private double fractionalMouseX;
     private double fractionalMouseY;
     private double fractionalPanX;
@@ -46,17 +47,9 @@ public class InputActionExecutor {
     private double[] lastClassificationWheelTarget;
     private ListChangeListener<Window> classificationWheelWatcher;
 
-    public InputActionExecutor(
-            QuPathGUI qupath,
-            DoubleProperty pointerSensitivity,
-            DoubleProperty panSensitivity,
-            DoubleProperty touchpadSensitivity,
-            DoubleProperty zoomSensitivity) {
+    public InputActionExecutor(QuPathGUI qupath, MappingStore mappingStore) {
         this.qupath = qupath;
-        this.pointerSensitivity = pointerSensitivity;
-        this.panSensitivity = panSensitivity;
-        this.touchpadSensitivity = touchpadSensitivity;
-        this.zoomSensitivity = zoomSensitivity;
+        this.mappingStore = mappingStore;
         this.robot = createRobot();
     }
 
@@ -78,6 +71,7 @@ public class InputActionExecutor {
 
             case QUPATH_ZOOM_IN -> zoomViewer(true);
             case QUPATH_ZOOM_OUT -> zoomViewer(false);
+            case QUPATH_ROTATE_90_CLOCKWISE -> rotateClockwiseQuarterTurn();
 
             case QUPATH_TOOL_NEXT -> cycleTool(true);
             case QUPATH_TOOL_PREVIOUS -> cycleTool(false);
@@ -91,6 +85,8 @@ public class InputActionExecutor {
                 var o = qupath.getOverlayOptions(); if (o != null) o.showDetectionsProperty().set(!o.showDetectionsProperty().get()); });
             case QUPATH_FILL_DETECTIONS -> Platform.runLater(() -> {
                 var o = qupath.getOverlayOptions(); if (o != null) o.fillDetectionsProperty().set(!o.fillDetectionsProperty().get()); });
+            case QUPATH_TOGGLE_PIXEL_CLASSIFICATION -> Platform.runLater(() ->
+                    togglePixelClassification(qupath.getOverlayOptions()));
             case QUPATH_COMMAND -> Platform.runLater(() -> fireCommand(mapping.actionValue()));
             case QUPATH_CLOSE_DIALOG -> closeTopDialog();
             case QUPATH_UNDO -> Platform.runLater(() -> fireCommand("Edit > Undo"));
@@ -100,10 +96,17 @@ public class InputActionExecutor {
             });
             case QUPATH_TOGGLE_SIDEBAR -> Platform.runLater(() ->
                     qupath.showAnalysisPaneProperty().set(!qupath.showAnalysisPaneProperty().get()));
+            case SPACEMOUSE_ZOOM -> zoomContinuous(value);
+            case SPACEMOUSE_ROTATE -> rotateContinuous(value);
             case NONE -> {
             }
             default -> executeRobotAction(mapping, value);
         }
+    }
+
+    static void togglePixelClassification(OverlayOptions options) {
+        if (options != null)
+            options.showPixelClassificationProperty().set(!options.showPixelClassificationProperty().get());
     }
 
     private void executeRobotAction(ControllerMapping mapping, float value) {
@@ -139,16 +142,20 @@ public class InputActionExecutor {
             robot.keyPress(keyCode);
             if (keyCode == KeyEvent.VK_SPACE)
                 robot.keyRelease(keyCode);
+            else
+                heldKeys.add(keyCode);
         }
     }
 
     private void releaseKey(String value) {
         var keyCode = parseKeyCode(value);
-        if (keyCode != 0)
+        if (keyCode != 0) {
             robot.keyRelease(keyCode);
+            heldKeys.remove(keyCode);
+        }
     }
 
-    public void releaseAllHeldKeys() {
+    public void releaseAllHeldInputs() {
         if (robot == null)
             return;
         var keys = new java.util.ArrayList<>(heldKeys);
@@ -156,7 +163,17 @@ public class InputActionExecutor {
         for (var keyCode : keys) {
             try {
                 robot.keyRelease(keyCode);
-            } catch (Exception ignored) {
+            } catch (RuntimeException e) {
+                logger.warn("Unable to release held key {}", keyCode, e);
+            }
+        }
+        var buttons = new ArrayList<>(heldMouseButtons);
+        heldMouseButtons.clear();
+        for (var button : buttons) {
+            try {
+                robot.mouseRelease(button);
+            } catch (RuntimeException e) {
+                logger.warn("Unable to release held mouse button {}", button, e);
             }
         }
     }
@@ -289,11 +306,15 @@ public class InputActionExecutor {
     }
 
     private void pressMouse(String value) {
-        robot.mousePress(mouseMask(value));
+        var mask = mouseMask(value);
+        robot.mousePress(mask);
+        heldMouseButtons.add(mask);
     }
 
     private void releaseMouse(String value) {
-        robot.mouseRelease(mouseMask(value));
+        var mask = mouseMask(value);
+        robot.mouseRelease(mask);
+        heldMouseButtons.remove(mask);
     }
 
     private int mouseMask(String value) {
@@ -342,14 +363,14 @@ public class InputActionExecutor {
     }
 
     public void panViewer(double x, double y) {
-        panViewerWithSensitivity(x, y, panSensitivity.get());
+        panViewerWithSensitivity(x, y, false);
     }
 
     public void panTouchpad(double x, double y) {
-        panViewerWithSensitivity(x, y, touchpadSensitivity.get());
+        panViewerWithSensitivity(x, y, true);
     }
 
-    private void panViewerWithSensitivity(double x, double y, double sensitivity) {
+    private void panViewerWithSensitivity(double x, double y, boolean touchpad) {
         var magnitude = Math.sqrt(x * x + y * y);
         if (magnitude < 0.001) {
             fractionalPanX = 0;
@@ -357,8 +378,7 @@ public class InputActionExecutor {
             return;
         }
 
-        var curvedMagnitude = Math.pow(Math.min(1.0, magnitude), 1.35);
-        var distance = Math.max(1, sensitivity * 3.5) * curvedMagnitude;
+        var distance = panDistance(magnitude, touchpad);
         var dx = x / magnitude * distance + fractionalPanX;
         var dy = y / magnitude * distance + fractionalPanY;
 
@@ -374,11 +394,19 @@ public class InputActionExecutor {
             var viewer = qupath.getViewer();
             if (viewer == null || !viewer.hasServer())
                 return;
-            var downsample = viewer.getDownsampleFactor();
+            var delta = imagePanDelta(moveX, moveY, viewer.getDownsampleFactor(), viewer.getRotation());
             viewer.setCenterPixelLocation(
-                    viewer.getCenterPixelX() + moveX * downsample,
-                    viewer.getCenterPixelY() + moveY * downsample);
+                    viewer.getCenterPixelX() + delta.getX(),
+                    viewer.getCenterPixelY() + delta.getY());
         });
+    }
+
+    static Point2D imagePanDelta(double x, double y, double downsample, double rotation) {
+        var cos = Math.cos(rotation);
+        var sin = Math.sin(rotation);
+        return new Point2D.Double(
+                (x * cos + y * sin) * downsample,
+                (y * cos - x * sin) * downsample);
     }
 
     public void zoomViewer(boolean zoomIn) {
@@ -388,13 +416,111 @@ public class InputActionExecutor {
                 return;
 
             var current = viewer.getDownsampleFactor();
-            var step = Math.max(0.001, Math.min(0.08, zoomSensitivity.get() * 0.002));
+            var step = zoomStep(1);
             var factor = zoomIn ? Math.exp(-step) : Math.exp(step);
             var requested = current * factor;
             var clamped = Math.max(viewer.getMinDownsample(), Math.min(viewer.getMaxDownsample(), requested));
             if (Double.isFinite(clamped) && Math.abs(clamped - current) > 0.0001)
                 viewer.setDownsampleFactor(clamped);
         });
+    }
+
+    /**
+     * Continuous zoom driven by a signed analog axis value in {@code [-1, 1]}.
+     * Positive values zoom in (decrease downsample); negative values zoom out.
+     * Sensitivity and axis magnitude are applied so a gentle push gives a slow
+     * zoom and a hard push gives a fast one.
+     * <p>
+     * Called directly from the poll loop rather than through
+     * {@link #execute(ControllerMapping, float)} so the caller can accumulate
+     * multiple axis contributions before dispatching.
+     */
+    public void zoomContinuous(double axisValue) {
+        if (Math.abs(axisValue) < 0.001) return;
+        Platform.runLater(() -> {
+            var viewer = qupath.getViewer();
+            if (viewer == null || !viewer.hasServer()) return;
+            var current = viewer.getDownsampleFactor();
+            // Scale axis magnitude through the same sensitivity knob as the
+            // discrete zoom, but multiply by axis magnitude so the step is
+            // proportional to how hard the user is pushing.
+            var step = zoomStep(Math.abs(axisValue));
+            var factor = axisValue > 0 ? Math.exp(-step) : Math.exp(step);
+            var requested = current * factor;
+            var clamped = Math.max(viewer.getMinDownsample(),
+                    Math.min(viewer.getMaxDownsample(), requested));
+            if (Double.isFinite(clamped) && Math.abs(clamped - current) > 0.0001)
+                viewer.setDownsampleFactor(clamped);
+        });
+    }
+
+    public void rotateContinuous(double axisValue) {
+        if (Math.abs(axisValue) < 0.001) return;
+        Platform.runLater(() -> {
+            var viewer = qupath.getViewer();
+            if (viewer == null || !viewer.hasServer()) return;
+            var step = rotationStep(axisValue);
+            viewer.setRotation(viewer.getRotation() + step);
+        });
+    }
+
+    public void setPreciseNavigation(boolean precise) {
+        preciseNavigation = precise;
+    }
+
+    static double precisionSpeed(double speed, boolean precise, double slowdown) {
+        return precise ? speed / slowdown : speed;
+    }
+
+    double panDistance(double magnitude, boolean touchpad) {
+        var sensitivity = touchpad ? mappingStore.touchpadSensitivityProperty().get()
+                : mappingStore.panSensitivityProperty().get();
+        var slowdown = touchpad ? mappingStore.touchpadSlowdownProperty().get()
+                : mappingStore.panSlowdownProperty().get();
+        return panDistance(sensitivity, magnitude, preciseNavigation, slowdown);
+    }
+
+    static double panDistance(double sensitivity, double magnitude, boolean precise, double slowdown) {
+        var curvedMagnitude = Math.pow(Math.min(1.0, magnitude), 1.35);
+        return precisionSpeed(Math.max(1, sensitivity * 3.5) * curvedMagnitude, precise, slowdown);
+    }
+
+    static double zoomStep(double sensitivity, double magnitude, boolean precise, double slowdown) {
+        var step = Math.max(0.001, Math.min(0.14, sensitivity * 0.002 * magnitude));
+        return precisionSpeed(step, precise, slowdown);
+    }
+
+    double zoomStep(double magnitude) {
+        return zoomStep(mappingStore.zoomSensitivityProperty().get(), magnitude,
+                preciseNavigation, mappingStore.zoomSlowdownProperty().get());
+    }
+
+    static double rotationStep(double sensitivity, double axisValue, boolean precise, double slowdown) {
+        var magnitude = Math.max(-1, Math.min(1, axisValue));
+        return precisionSpeed(Math.toRadians(magnitude * sensitivity / 10), precise, slowdown);
+    }
+
+    double rotationStep(double axisValue) {
+        return rotationStep(mappingStore.rotationSensitivityProperty().get(), axisValue,
+                preciseNavigation, mappingStore.rotationSlowdownProperty().get());
+    }
+
+    public void rotateClockwiseQuarterTurn() {
+        Platform.runLater(() -> {
+            var viewer = qupath.getViewer();
+            if (viewer == null || !viewer.hasServer()) return;
+            var rotation = viewer.getRotation();
+            if (!Double.isFinite(rotation)) {
+                logger.warn("Cannot rotate viewer with non-finite rotation {}", rotation);
+                return;
+            }
+            viewer.setRotation(nextClockwiseQuarterTurn(rotation));
+        });
+    }
+
+    static double nextClockwiseQuarterTurn(double radians) {
+        var quarterTurn = Math.PI / 2;
+        return (Math.floor(radians / quarterTurn) + 1) * quarterTurn;
     }
 
     private void cycleTool(boolean forward) {
@@ -432,8 +558,9 @@ public class InputActionExecutor {
         return value < 0 ? (int)Math.ceil(value) : (int)Math.floor(value);
     }
 
-    private int pointerSpeed() {
-        return Math.max(1, (int)Math.round(pointerSensitivity.get()));
+    double pointerSpeed() {
+        return precisionSpeed(Math.max(1, mappingStore.pointerSensitivityProperty().get()),
+                preciseNavigation, mappingStore.pointerSlowdownProperty().get());
     }
 
     private void fireCommand(String value) {
