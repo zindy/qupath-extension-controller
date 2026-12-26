@@ -171,7 +171,8 @@ with `v` supplies the build version without the `v`. Pushing such a tag runs
 the native-library build and tests, then creates a GitHub release with the
 built JARs. The tag must match the version in `VERSION` without `-SNAPSHOT`;
 prerelease suffixes such as `-rc1` and `-beta1` are also accepted and marked
-as prereleases.
+as prereleases. Like the extension template, pushes to `main` do not start a
+build; pull requests to `main` and manual workflow dispatch still do.
 
 For example, with `0.1.0-SNAPSHOT` in `VERSION`:
 
