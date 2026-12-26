@@ -1,5 +1,6 @@
 package qupath.ext.controller.ui;
 
+import javafx.application.Platform;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.collections.FXCollections;
@@ -8,9 +9,14 @@ import javafx.collections.SetChangeListener;
 import javafx.collections.WeakSetChangeListener;
 import javafx.collections.transformation.FilteredList;
 import javafx.collections.transformation.SortedList;
+import javafx.event.EventHandler;
 import javafx.fxml.FXML;
+import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.ChoiceDialog;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
@@ -21,7 +27,12 @@ import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.scene.control.TextField;
+import javafx.scene.control.TextInputDialog;
 import javafx.scene.control.Tooltip;
+import javafx.scene.control.skin.ComboBoxListViewSkin;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
+import javafx.stage.FileChooser;
 import qupath.fx.dialogs.Dialogs;
 import qupath.ext.controller.input.ControllerInput;
 import qupath.ext.controller.input.ControllerPoller;
@@ -30,12 +41,14 @@ import qupath.ext.controller.mapping.ControllerMapping;
 import qupath.ext.controller.mapping.ControllerProfile;
 import qupath.ext.controller.mapping.MappingStore;
 import qupath.ext.controller.mapping.ProfileStore;
+import qupath.ext.controller.mapping.ProfileBackupStore;
 import qupath.lib.gui.QuPathGUI;
 
 import java.io.IOException;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 public class MappingController extends TabPane {
@@ -45,11 +58,15 @@ public class MappingController extends TabPane {
     private final ControllerPoller poller;
     private final QuPathGUI qupath;
     private final ProfileStore profileStore = new ProfileStore();
+    private final ProfileBackupStore backupStore;
     private final Consumer<ControllerProfile> onProfileLoad;
+    private boolean updatingControllers;
+    private ControllerPoller.ControllerChoice lastActiveController;
+    private String suggestedProfileName;
 
     // ── FXML fields ───────────────────────────────────────────────────────────
 
-    @FXML private Label deviceLabel;
+    @FXML private ComboBox<ControllerPoller.ControllerChoice> deviceSelector;
     @FXML private CheckBox diagnosticsCheckBox;
     @FXML private TableView<ControllerMapping> table;
     @FXML private TableColumn<ControllerMapping, String> inputColumn;
@@ -85,9 +102,15 @@ public class MappingController extends TabPane {
 
     public MappingController(ControllerPoller poller, QuPathGUI qupath,
                              Consumer<ControllerProfile> onProfileLoad) throws IOException {
+        this(poller, qupath, onProfileLoad, new ProfileBackupStore());
+    }
+
+    MappingController(ControllerPoller poller, QuPathGUI qupath,
+                      Consumer<ControllerProfile> onProfileLoad, ProfileBackupStore backupStore) throws IOException {
         this.poller = poller;
         this.qupath = qupath;
         this.onProfileLoad = onProfileLoad;
+        this.backupStore = backupStore;
         UiUtils.loadFXML(this, MappingController.class.getResource("mapping_controller.fxml"));
         configureTable();
         configureProfiles();
@@ -132,10 +155,172 @@ public class MappingController extends TabPane {
         valueColumn.setCellValueFactory(data -> new SimpleObjectProperty<>(data.getValue()));
         valueColumn.setCellFactory(col -> createValueCell());
 
-        deviceLabel.textProperty().bind(poller.deviceNameProperty());
-        deviceLabel.setStyle("-fx-opacity: 0.72;");
+        configureControllerSelector();
         diagnosticsCheckBox.selectedProperty().addListener((obs, old, selected) ->
                 poller.setHidDiagnosticsEnabled(selected));
+    }
+
+    private void configureControllerSelector() {
+        lastActiveController = poller.selectedControllerProperty().get();
+        Runnable sync = () -> {
+            updatingControllers = true;
+            try {
+                if (!deviceSelector.getItems().equals(poller.availableControllers()))
+                    deviceSelector.getItems().setAll(poller.availableControllers());
+                var selected = poller.selectedControllerProperty().get();
+                if (!Objects.equals(deviceSelector.getValue(), selected))
+                    deviceSelector.setValue(selected);
+            } finally {
+                updatingControllers = false;
+            }
+        };
+        poller.availableControllers().addListener((javafx.collections.ListChangeListener<ControllerPoller.ControllerChoice>)
+                change -> sync.run());
+        poller.selectedControllerProperty().addListener((obs, old, selected) -> {
+            if (selected != null) lastActiveController = selected;
+            sync.run();
+        });
+        deviceSelector.valueProperty().addListener((obs, old, choice) -> {
+            if (updatingControllers) return;
+            if (choice == null) return;
+            var previous = poller.selectedControllerProperty().get();
+            if (previous == null) previous = lastActiveController;
+            if (previous != null && previous.device().equals(choice.device())
+                    && previous.driver() == choice.driver()
+                    && poller.selectedControllerProperty().get() != null) return;
+            if (!poller.selectController(choice)) {
+                var error = choice.device().getLastErrorMessage();
+                Platform.runLater(() -> {
+                    sync.run();
+                    showControllerError("Could not open " + choice.displayName()
+                            + (error == null || error.isBlank() ? "." : ": " + error)
+                            + "\nThe controller may have been disconnected. Click Refresh to update the list.");
+                });
+                return;
+            }
+            if (previous != null && (!previous.device().equals(choice.device())
+                    || previous.driver() != choice.driver()))
+                Platform.runLater(() -> {
+                    if (Objects.equals(poller.selectedControllerProperty().get(), choice))
+                        promptForProfileChoice(choice);
+                });
+        });
+        sync.run();
+    }
+
+    void promptForProfileChoice(ControllerPoller.ControllerChoice choice) {
+        var keep = new ButtonType("Keep current", ButtonBar.ButtonData.CANCEL_CLOSE);
+        var load = new ButtonType("Load existing");
+        var create = new ButtonType("Create new");
+        var dialog = new Alert(Alert.AlertType.CONFIRMATION,
+                "Keep the current profile, load another, or create one from the current layout.",
+                keep, load, create);
+        initDialog(dialog, "Controller profile");
+        dialog.setHeaderText("Switched to " + choice.displayName());
+        var result = dialog.showAndWait().orElse(keep);
+        if (result == load) chooseExistingProfile();
+        else if (result == create) createControllerProfile(choice);
+    }
+
+    private void chooseExistingProfile() {
+        var profiles = profileStore.listProfiles();
+        if (profiles.isEmpty()) {
+            showControllerError("No saved profiles are available.");
+            return;
+        }
+        var current = profileStore.getActiveProfileName();
+        var dialog = new ChoiceDialog<>(profiles.contains(current) ? current : profiles.getFirst(), profiles);
+        initDialog(dialog, "Load profile");
+        dialog.setHeaderText("Loading a profile replaces the current layout.");
+        dialog.showAndWait().ifPresent(name -> {
+            var profile = profileStore.load(name);
+            if (profile == null) {
+                showControllerError("Could not load profile \"" + name + "\".");
+                return;
+            }
+            if (loadProfileSafely(profile)) {
+                profileList.getSelectionModel().select(name);
+                profileList.refresh();
+            }
+        });
+    }
+
+    private void createControllerProfile(ControllerPoller.ControllerChoice choice) {
+        var profiles = profileStore.listProfiles();
+        if (profiles.size() >= ProfileStore.MAX_PROFILES) {
+            showControllerError("The maximum of " + ProfileStore.MAX_PROFILES + " profiles has been reached.");
+            return;
+        }
+        var dialog = createProfileNameDialog(choice);
+        dialog.showAndWait().ifPresent(input -> {
+            var name = input.strip();
+            if (name.isEmpty() || profiles.contains(name)) {
+                showControllerError(name.isEmpty() ? "Enter a profile name."
+                        : "A profile with that name already exists.");
+                return;
+            }
+            var profile = poller.mappingStore().toProfile(name);
+            if (!backupBeforeChange(true)) return;
+            try {
+                profileStore.save(profile);
+            } catch (RuntimeException e) {
+                showControllerError("Could not save profile: " + e.getMessage());
+                return;
+            }
+            onProfileLoad.accept(profile);
+            profileList.getItems().setAll(profileStore.listProfiles());
+            profileList.getSelectionModel().select(name);
+            profileList.refresh();
+        });
+    }
+
+    TextInputDialog createProfileNameDialog(ControllerPoller.ControllerChoice choice) {
+        var dialog = new TextInputDialog(choice.displayName());
+        initDialog(dialog, "Create profile");
+        dialog.setHeaderText("Save the current layout as a new profile.");
+        dialog.setContentText("Profile name:");
+        return dialog;
+    }
+
+    void showControllerError(String message) {
+        var dialog = new Alert(Alert.AlertType.ERROR, message, ButtonType.OK);
+        initDialog(dialog, "Controller");
+        dialog.setHeaderText(null);
+        dialog.showAndWait();
+    }
+
+    private void initDialog(javafx.scene.control.Dialog<?> dialog, String title) {
+        dialog.setTitle(title);
+        if (getScene() != null && getScene().getWindow() != null)
+            dialog.initOwner(getScene().getWindow());
+    }
+
+    private boolean backupBeforeChange(boolean includeSavedProfiles) {
+        try {
+            backupStore.saveCurrentAndProfiles(poller.mappingStore(), profileStore, includeSavedProfiles);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            showControllerError("Backup failed; no settings were changed. " + e.getMessage());
+            return false;
+        }
+    }
+
+    boolean confirmChange(String title, String message) {
+        return Dialogs.showConfirmDialog(title, message + "\n\nA recoverable backup will be saved first.");
+    }
+
+    boolean loadProfileSafely(ControllerProfile profile) {
+        if (!confirmChange("Load profile", "Loading \"" + profile.name()
+                + "\" replaces the current layout and sensitivities, including unsaved edits."))
+            return false;
+        if (!backupBeforeChange(false)) return false;
+        try {
+            onProfileLoad.accept(profile);
+            return true;
+        } catch (RuntimeException e) {
+            showControllerError("Loading failed. Restore the saved backup if needed. " + e.getMessage());
+            return false;
+        }
     }
 
     static TableRow<ControllerMapping> createActivityRow(ObservableSet<String> recentInputs) {
@@ -169,12 +354,25 @@ public class MappingController extends TabPane {
     }
 
     @FXML
-    private void onReset() {
-        poller.mappingStore().resetDefaults();
-        var def = poller.mappingStore().toProfile("Default");
-        profileStore.save(def);
-        onProfileLoad.accept(def);
-        profileList.refresh();
+    void onReset() {
+        var profiles = profileStore.listProfiles();
+        if (!profiles.contains("Default") && profiles.size() >= ProfileStore.MAX_PROFILES) {
+            showControllerError("Cannot reset: all profile slots are occupied and Default is missing.");
+            return;
+        }
+        if (!confirmChange("Reset controller layout",
+                "Resetting replaces the current layout and sensitivities and overwrites the saved Default profile."))
+            return;
+        if (!backupBeforeChange(true)) return;
+        try {
+            poller.mappingStore().resetDefaults();
+            var def = poller.mappingStore().toProfile("Default");
+            profileStore.save(def);
+            onProfileLoad.accept(def);
+            profileList.refresh();
+        } catch (RuntimeException e) {
+            showControllerError("Reset failed. Restore the saved backup if needed. " + e.getMessage());
+        }
     }
 
     // ── Profiles tab wiring ───────────────────────────────────────────────────
@@ -217,7 +415,17 @@ public class MappingController extends TabPane {
         profileNameField.textProperty().addListener((obs, o, n) -> updateSaveDisable.run());
         profileList.getItems().addListener(
                 (javafx.collections.ListChangeListener<String>) c -> updateSaveDisable.run());
+        poller.selectedControllerProperty().addListener((obs, old, selected) -> suggestProfileName(selected));
+        suggestProfileName(poller.selectedControllerProperty().get());
         updateSaveDisable.run();
+    }
+
+    private void suggestProfileName(ControllerPoller.ControllerChoice selected) {
+        if (selected == null) return;
+        var current = profileNameField.getText();
+        if (current.isBlank() || Objects.equals(current, suggestedProfileName))
+            profileNameField.setText(selected.displayName());
+        suggestedProfileName = selected.displayName();
     }
 
     @FXML
@@ -225,37 +433,102 @@ public class MappingController extends TabPane {
         var name = profileList.getSelectionModel().getSelectedItem();
         if (name == null) return;
         var profile = profileStore.load(name);
-        if (profile != null) {
-            onProfileLoad.accept(profile);
+        if (profile == null) {
+            showControllerError("Could not load profile \"" + name + "\".");
+        } else if (loadProfileSafely(profile)) {
             profileList.refresh();
         }
     }
 
     @FXML
-    private void onDelete() {
+    void onDelete() {
         var name = profileList.getSelectionModel().getSelectedItem();
         if (name == null) return;
-        if (Dialogs.showConfirmDialog("Delete profile", "Delete profile \"" + name + "\"?")) {
-            var wasActive = name.equals(profileStore.getActiveProfileName());
-            profileStore.delete(name);
+        var wasActive = name.equals(profileStore.getActiveProfileName());
+        var fallback = wasActive ? profileStore.load("Default") : null;
+        if (wasActive && fallback == null) {
+            showControllerError("The Default profile is unavailable; the active profile was not deleted.");
+            return;
+        }
+        var message = "Delete profile \"" + name + "\"?"
+                + (wasActive ? " The current layout will also be replaced by the Default profile." : "");
+        if (confirmChange("Delete profile", message)) {
+            if (!backupBeforeChange(true)) return;
+            try {
+                profileStore.delete(name);
+            } catch (RuntimeException e) {
+                showControllerError("Could not delete profile. Backups have been saved. " + e.getMessage());
+                return;
+            }
             profileList.getItems().setAll(profileStore.listProfiles());
             if (wasActive) {
-                var fallback = profileStore.load("Default");
-                if (fallback != null) onProfileLoad.accept(fallback);
+                try {
+                    onProfileLoad.accept(fallback);
+                } catch (RuntimeException e) {
+                    showControllerError("The profile was deleted, but loading Default failed. "
+                            + "Restore the saved backup if needed. " + e.getMessage());
+                }
             }
             profileList.refresh();
         }
     }
 
     @FXML
-    private void onSaveProfile() {
+    void onSaveProfile() {
         var name = profileNameField.getText().trim();
         if (name.isBlank()) return;
+        if (profileStore.listProfiles().contains(name)
+                && !confirmChange("Overwrite profile", "Saving will overwrite the saved profile \"" + name + "\"."))
+            return;
+        if (!backupBeforeChange(true)) return;
         var profile = poller.mappingStore().toProfile(name);
-        profileStore.save(profile);
+        try {
+            profileStore.save(profile);
+        } catch (RuntimeException e) {
+            showControllerError("Could not save profile: " + e.getMessage());
+            return;
+        }
         profileList.getItems().setAll(profileStore.listProfiles());
         profileList.getSelectionModel().select(name);
         profileNameField.clear();
+    }
+
+    @FXML
+    private void onRestoreBackup() {
+        var chooser = new FileChooser();
+        chooser.setTitle("Restore controller backup");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Controller backups", "*.json"));
+        try {
+            var directory = backupStore.directory();
+            if (java.nio.file.Files.isDirectory(directory))
+                chooser.setInitialDirectory(directory.toFile());
+        } catch (RuntimeException e) {
+            showControllerError("Backup directory is unavailable: " + e.getMessage());
+            return;
+        }
+        var file = chooser.showOpenDialog(getScene() == null ? null : getScene().getWindow());
+        if (file == null) return;
+        restoreBackup(file.toPath());
+    }
+
+    void restoreBackup(java.nio.file.Path file) {
+        ControllerProfile backup;
+        try {
+            backup = backupStore.read(file);
+        } catch (IOException | RuntimeException e) {
+            showControllerError("Could not read backup: " + e.getMessage());
+            return;
+        }
+        if (!confirmChange("Restore backup", "Restoring \"" + backup.name()
+                + "\" replaces the current layout and sensitivities. Saved profiles are not overwritten."))
+            return;
+        if (!backupBeforeChange(false)) return;
+        try {
+            poller.mappingStore().applyProfile(backup);
+            profileList.refresh();
+        } catch (RuntimeException e) {
+            showControllerError("Restore failed. Another backup was saved before attempting it. " + e.getMessage());
+        }
     }
 
     // ── Advanced tab wiring ───────────────────────────────────────────────────
@@ -293,6 +566,9 @@ public class MappingController extends TabPane {
 
     @FXML
     private void onResetSensitivity() {
+        if (!confirmChange("Reset sensitivities", "Resetting replaces the current sensitivities and slowdown factors."))
+            return;
+        if (!backupBeforeChange(false)) return;
         poller.mappingStore().pointerSensitivityProperty().set(MappingStore.DEFAULT_POINTER_SENSITIVITY);
         poller.mappingStore().panSensitivityProperty().set(MappingStore.DEFAULT_PAN_SENSITIVITY);
         poller.mappingStore().touchpadSensitivityProperty().set(MappingStore.DEFAULT_TOUCHPAD_SENSITIVITY);
@@ -362,8 +638,10 @@ public class MappingController extends TabPane {
             private final ComboBox<String> mouseButtonBox = new ComboBox<>();
             private final ComboBox<String> mouseWheelBox = new ComboBox<>();
             private final ComboBox<String> toggleDefaultBox = new ComboBox<>();
+            private final ComboBox<String> analogDirectionBox = new ComboBox<>();
             private final ComboBox<String> commandBox = new ComboBox<>();
             private boolean updating = false;
+            private boolean commandBoxInitialized;
             private ControllerMapping editingMapping = null;
 
             {
@@ -389,12 +667,14 @@ public class MappingController extends TabPane {
                 toggleDefaultBox.valueProperty().addListener(
                         (obs, o, n) -> { if (!updating && n != null) commitValue(n); });
 
+                analogDirectionBox.getItems().setAll(ControllerMapping.ANALOG_NORMAL, ControllerMapping.ANALOG_INVERTED);
+                analogDirectionBox.setMaxWidth(Double.MAX_VALUE);
+                analogDirectionBox.valueProperty().addListener(
+                        (obs, o, n) -> { if (!updating && n != null) commitValue(n); });
+
                 commandBox.setEditable(true);
                 commandBox.setMaxWidth(Double.MAX_VALUE);
                 commandBox.setPromptText("Type to search commands...");
-                commandBox.getEditor().setOnAction(e -> commitValue(commandBox.getValue()));
-                commandBox.valueProperty().addListener(
-                        (obs, o, n) -> { if (!updating && n != null && !n.isBlank()) commitValue(n); });
 
                 table.getSelectionModel().selectedIndexProperty().addListener((obs, o, n) -> {
                     if (!isEmpty() && getItem() != null) updateItem(getItem(), false);
@@ -434,6 +714,11 @@ public class MappingController extends TabPane {
                             mouseWheelBox.setValue(val);
                             setGraphic(mouseWheelBox);
                             if (mapping.actionValue().isBlank()) commitValue(val);
+                        } else if (type == ControllerMapping.ActionType.SPACEMOUSE_ZOOM
+                                || type == ControllerMapping.ActionType.SPACEMOUSE_ROTATE) {
+                            analogDirectionBox.setValue(ControllerMapping.ANALOG_INVERTED.equals(mapping.actionValue())
+                                    ? ControllerMapping.ANALOG_INVERTED : ControllerMapping.ANALOG_NORMAL);
+                            setGraphic(analogDirectionBox);
                         } else if (type == ControllerMapping.ActionType.SPACEMOUSE_TOGGLE_ZOOM
                                 || type == ControllerMapping.ActionType.SPACEMOUSE_TOGGLE_ROTATE
                                 || type == ControllerMapping.ActionType.CONTROLLER_TOGGLE_PAN_SPEED) {
@@ -448,7 +733,10 @@ public class MappingController extends TabPane {
                             setGraphic(toggleDefaultBox);
                             if (mapping.actionValue().isBlank()) commitValue(val);
                         } else if (type == ControllerMapping.ActionType.QUPATH_COMMAND) {
-                            if (commandBox.getItems().isEmpty()) populateCommandBox(commandBox);
+                            if (!commandBoxInitialized)
+                                commandBoxInitialized = populateCommandBox(commandBox, value -> {
+                                    if (!updating) commitValue(value);
+                                });
                             commandBox.setValue(mapping.actionValue());
                             setGraphic(commandBox);
                             var idx = getIndex();
@@ -469,7 +757,11 @@ public class MappingController extends TabPane {
                     setText(null);
                 } else {
                     setGraphic(null);
-                    setText(mapping.actionValue().isBlank() ? "" : mapping.actionValue());
+                    var type = mapping.actionType();
+                    var analog = type == ControllerMapping.ActionType.SPACEMOUSE_ZOOM
+                            || type == ControllerMapping.ActionType.SPACEMOUSE_ROTATE;
+                    setText(analog && mapping.actionValue().isBlank()
+                            ? ControllerMapping.ANALOG_NORMAL : mapping.actionValue());
                 }
             }
         };
@@ -477,20 +769,67 @@ public class MappingController extends TabPane {
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    private void populateCommandBox(ComboBox<String> commandBox) {
+    boolean populateCommandBox(ComboBox<String> commandBox, Consumer<String> commit) {
         var scene = qupath.getStage().getScene();
-        if (scene == null || scene.getRoot() == null) return;
-        var commands = FXCollections.observableArrayList(
-                InputActionExecutor.enumerateMenuCommands(scene.getRoot()));
-        var filtered = new javafx.collections.transformation.FilteredList<>(commands, p -> true);
+        if (scene == null || scene.getRoot() == null) return false;
+        configureCommandSearch(commandBox, InputActionExecutor.enumerateMenuCommands(scene.getRoot()), commit);
+        return true;
+    }
+
+    static void configureCommandSearch(ComboBox<String> commandBox, List<String> commands, Consumer<String> commit) {
+        var source = FXCollections.observableArrayList(commands);
+        var filtered = new javafx.collections.transformation.FilteredList<>(source, p -> true);
+        var editor = commandBox.getEditor();
+        var filtering = new boolean[1];
         commandBox.setItems(filtered);
-        commandBox.getEditor().textProperty().addListener((obs, oldVal, text) -> {
-            var lower = text == null ? "" : text.toLowerCase();
-            filtered.setPredicate(c -> lower.isBlank() || c.toLowerCase().contains(lower));
-            // Show dropdown when user is typing (not when value is set programmatically)
-            if (text != null && !text.isBlank() && !text.equals(commandBox.getValue()))
-                commandBox.show();
+        // The popup ListView otherwise treats Space as selecting its focused suggestion.
+        EventHandler<KeyEvent> preventSpaceSelection = event -> {
+            if (event.getCode() == KeyCode.SPACE && !event.isControlDown()
+                    && !event.isAltDown() && !event.isMetaDown())
+                event.consume();
+        };
+        if (commandBox.getSkin() instanceof ComboBoxListViewSkin<?> skin)
+            skin.getPopupContent().addEventFilter(KeyEvent.KEY_PRESSED, preventSpaceSelection);
+        commandBox.skinProperty().addListener((obs, oldSkin, newSkin) -> {
+            if (oldSkin instanceof ComboBoxListViewSkin<?> skin)
+                skin.getPopupContent().removeEventFilter(KeyEvent.KEY_PRESSED, preventSpaceSelection);
+            if (newSkin instanceof ComboBoxListViewSkin<?> skin)
+                skin.getPopupContent().addEventFilter(KeyEvent.KEY_PRESSED, preventSpaceSelection);
         });
+        editor.setOnAction(e -> commit.accept(editor.getText()));
+        commandBox.valueProperty().addListener((obs, old, value) -> {
+            if (!filtering[0] && value != null && !value.isBlank()) commit.accept(value);
+        });
+        editor.textProperty().addListener((obs, old, text) -> {
+            if (filtering[0]) return;
+            // Changing the combo's items during a text edit can make its skin replace the text reentrantly.
+            Platform.runLater(() -> {
+                if (!Objects.equals(editor.getText(), text)) return;
+                var anchor = editor.getAnchor();
+                var caret = editor.getCaretPosition();
+                var lower = text == null ? "" : text.toLowerCase(java.util.Locale.ROOT);
+                filtering[0] = true;
+                try {
+                    filtered.setPredicate(c -> lower.isBlank()
+                            || c.toLowerCase(java.util.Locale.ROOT).contains(lower));
+                    restoreCommandText(editor, text, anchor, caret);
+                    if (text != null && !text.isBlank() && !text.equals(commandBox.getValue())
+                            && commandBox.getScene() != null && commandBox.getScene().getWindow() != null
+                            && commandBox.getScene().getWindow().isShowing())
+                        commandBox.show();
+                    restoreCommandText(editor, text, anchor, caret);
+                } finally {
+                    filtering[0] = false;
+                }
+            });
+        });
+    }
+
+    private static void restoreCommandText(TextField editor, String text, int anchor, int caret) {
+        if (Objects.equals(editor.getText(), text)) return;
+        editor.setText(text);
+        var length = editor.getLength();
+        editor.selectRange(Math.min(anchor, length), Math.min(caret, length));
     }
 
     private static List<ControllerMapping.ActionType> visibleActionTypes() {
@@ -531,6 +870,7 @@ public class MappingController extends TabPane {
             case KEY -> "text";
             case MOUSE_BUTTON -> "mouseButton";
             case MOUSE_WHEEL -> "mouseWheel";
+            case SPACEMOUSE_ZOOM, SPACEMOUSE_ROTATE -> "analogDirection";
             case SPACEMOUSE_TOGGLE_ZOOM, SPACEMOUSE_TOGGLE_ROTATE -> "spaceMouseToggle";
             case CONTROLLER_TOGGLE_PAN_SPEED -> "navigationSpeedToggle";
             case QUPATH_COMMAND -> "command";

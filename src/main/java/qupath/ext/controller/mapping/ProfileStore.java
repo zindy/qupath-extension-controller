@@ -1,19 +1,18 @@
 package qupath.ext.controller.mapping;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import javafx.beans.property.StringProperty;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import qupath.lib.gui.prefs.PathPrefs;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 
 public class ProfileStore {
 
-    private static final Logger logger = LoggerFactory.getLogger(ProfileStore.class);
     private static final ObjectMapper mapper = new ObjectMapper();
     private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};
 
@@ -48,14 +47,12 @@ public class ProfileStore {
 
     public void save(ControllerProfile profile) {
         if (!isValidName(profile.name())) {
-            logger.warn("Refusing to save profile with invalid name '{}'", profile.name());
-            return;
+            throw new IllegalArgumentException("Invalid profile name");
         }
         var profiles = new ArrayList<>(readAll());
         profiles.removeIf(p -> p.name().equals(profile.name()));
         if (profiles.size() >= MAX_PROFILES) {
-            logger.warn("Maximum of {} profiles reached", MAX_PROFILES);
-            return;
+            throw new IllegalStateException("Maximum of " + MAX_PROFILES + " profiles reached");
         }
         profiles.add(profile);
         writeAll(profiles);
@@ -63,7 +60,6 @@ public class ProfileStore {
 
     public ControllerProfile load(String name) {
         if (!isValidName(name)) {
-            logger.warn("Refusing to load profile with invalid name '{}'", name);
             return null;
         }
         return readAll().stream()
@@ -74,8 +70,7 @@ public class ProfileStore {
 
     public void delete(String name) {
         if (!isValidName(name) || "Default".equals(name)) {
-            logger.warn("Refusing to delete profile with invalid name '{}'", name);
-            return;
+            throw new IllegalArgumentException("Invalid profile name");
         }
         var profiles = new ArrayList<>(readAll());
         profiles.removeIf(p -> p.name().equals(name));
@@ -87,32 +82,42 @@ public class ProfileStore {
     private static List<ControllerProfile> readAll() {
         try {
             var names = mapper.readValue(profileNamesPref.get(), STRING_LIST_TYPE);
+            if (names == null || names.size() > profileSlots.size())
+                throw new IllegalStateException("Invalid saved profile list");
             var result = new ArrayList<ControllerProfile>();
-            for (int i = 0; i < names.size() && i < profileSlots.size(); i++) {
+            var seen = new HashSet<String>();
+            for (int i = 0; i < names.size(); i++) {
                 var json = profileSlots.get(i).get();
-                if (json != null) {
-                    try {
-                        result.add(mapper.readValue(json, ControllerProfile.class));
-                    } catch (Exception e) {
-                        logger.warn("Cannot parse stored profile '{}', skipping", names.get(i));
-                    }
-                }
+                if (json == null) throw new IllegalStateException("A saved profile is missing");
+                var profile = mapper.readValue(json, ControllerProfile.class);
+                if (profile == null || !isValidName(profile.name()) || profile.mappings() == null
+                        || !profile.name().equals(names.get(i)) || !seen.add(profile.name()))
+                    throw new IllegalStateException("A saved profile is invalid");
+                result.add(profile);
             }
             return result;
-        } catch (Exception e) {
-            logger.debug("Cannot read profiles, treating as empty", e);
-            return List.of();
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Unable to read saved profiles; no profiles were changed", e);
         }
     }
 
     private static void writeAll(List<ControllerProfile> profiles) {
         try {
+            var values = new ArrayList<String>();
+            for (var profile : profiles) {
+                var json = mapper.writeValueAsString(profile);
+                if (json.length() > java.util.prefs.Preferences.MAX_VALUE_LENGTH)
+                    throw new IllegalStateException("Profile is too large to save");
+                values.add(json);
+            }
+            var names = mapper.writeValueAsString(profiles.stream().map(ControllerProfile::name).toList());
+            if (names.length() > java.util.prefs.Preferences.MAX_VALUE_LENGTH)
+                throw new IllegalStateException("Profile list is too large to save");
             for (int i = 0; i < profileSlots.size(); i++)
-                profileSlots.get(i).set(i < profiles.size() ? mapper.writeValueAsString(profiles.get(i)) : null);
-            profileNamesPref.set(mapper.writeValueAsString(
-                    profiles.stream().map(ControllerProfile::name).toList()));
-        } catch (Exception e) {
-            logger.error("Failed to save profiles", e);
+                profileSlots.get(i).set(i < values.size() ? values.get(i) : null);
+            profileNamesPref.set(names);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("Unable to serialize profiles; no profiles were changed", e);
         }
     }
 

@@ -20,10 +20,36 @@ https://github.com/camlloyd/qupath-camlloyd-catalog
 
 ## Usage
 
-Connect your controller over USB, launch QuPath, and choose *Extensions > Controller > Controller layout...*
+Connect your controller, launch QuPath, and choose *Extensions > Controller > Controller layout...*
 
 Controllers are detected when the extension starts. Click *Refresh* in the
 controller layout window after connecting, disconnecting, or changing a controller.
+Use the controller dropdown to choose the active device. Refresh retains the
+selection while it remains connected; if it disconnects, select another device.
+Only the selected device is opened and polled. When switching devices, you can
+keep the current profile, load an existing one, or create one from the current
+layout. The controller's displayed name is suggested as an editable profile
+name; profiles are not loaded automatically.
+The list reflects the last scan; if a disconnected controller cannot be opened,
+click *Refresh* to update it.
+HID controller labels use an unambiguous platform-specific database name when
+available, preserving a more detailed matching device-reported name. Otherwise,
+manufacturer and product strings or the vendor and product IDs are shown.
+Names can be generic or absent depending on the device and connection.
+Database names do not add support for new input formats.
+
+Loading or restoring a profile, resetting settings, and overwriting or deleting
+a saved profile require confirmation. Before a change, controller layouts are
+backed up as JSON in `controller-profile-backups` under the QuPath user
+directory. Backups are retained until you remove them. In the Profiles tab,
+choose *Restore backup...* and select a `current-` or `saved-` JSON file to
+restore it as the current layout. Restoring does not overwrite a saved profile;
+use *Save current layout as* afterward if you want to keep it as a named profile.
+Backups created by this version cannot recover settings that were lost before
+the backups existed.
+On Windows, auxiliary HID interfaces are hidden when a preferred interface
+belongs to the same physical device. If Windows cannot identify the device
+container, interfaces remain visible rather than risking hiding a controller.
 Recently received axis and button inputs are outlined in orange in the layout,
 including inputs whose actions are disabled. Inputs appear in the controller's
 declared order unless you sort the table by a column.
@@ -34,22 +60,53 @@ declared order unless you sort the table by a column.
 | Controller | macOS | Windows |
 | :---: | :---: | :---: |
 | DualSense (PS5) | ✅ | ✅ |
-| Xbox 360 | ✅ | ❌ |
+| Xbox 360 | ✅ | XInput (testing) |
+| 8BitDo SN30 Pro | Untested | USB X-input / Bluetooth D-input (testing) |
+| XInput-compatible gamepads | Existing HID drivers only | USB / wireless XInput (testing) |
 | SpaceMouse | Untested | ✅ |
 
-> Game controllers are USB only. SpaceMouse USB and wireless receiver support
-> is included and has been tested on Windows, but not across all models or
-> connection types.
+> DualSense and the existing Xbox 360 HID driver support USB only. SpaceMouse
+> USB and wireless receiver support has been tested on Windows, but not across
+> all models or connection types.
 
-SpaceMouse translation defaults to panning on X/Y and continuous zoom on Z;
-its buttons and rotation axes can be configured in the controller layout.
-Map an axis such as yaw to *SpaceMouse rotate (analog)* to rotate the view.
+Windows XInput gamepads use the existing Xbox positional layout, including
+independent triggers. The layout's A/B and X/Y names describe Xbox positions,
+so they may differ from a controller's physical labels. Standard XInput does
+not expose the Guide button. The SN30 Pro's Bluetooth D-input mode shares this
+layout. Bluetooth X-input and wireless adapters have not been tested; a
+connection works through XInput only when Windows exposes it as an XInput
+controller.
+
+Only one controller is active at a time. Recognized non-Xbox HID devices,
+including the SpaceMouse, take priority over XInput during initial selection.
+When any XInput device is available, Xbox 360 HID entries are hidden to avoid
+duplicate views; other recognized controllers can be selected in the dropdown.
+This can also hide a separate legacy Xbox HID device until XInput devices are
+disconnected. XInput reports a slot number rather than a reliable model name,
+so those entries are labeled "XInput controller 1", etc.; the database cannot
+associate an XInput slot with a physical controller.
+
+SpaceMouse defaults to panning on X/Y, continuous zoom on Z, and continuous
+rotation on yaw (initially disabled). Default buttons are 2: zoom to fit,
+3: show overlay, 5: toggle fast/precise navigation, 6: toggle analog zoom
+(initially enabled), 9: rotate 90 degrees clockwise, 13/14: previous/next
+tool, 15: show annotations, 16: show detections, and 27: toggle analog
+rotation (initially disabled). Other buttons, pitch, and roll are disabled.
+Button numbers are HID bit positions and may differ from physical labels.
+These defaults apply on first use or Reset; existing mappings and saved profiles
+are not automatically replaced. Reset affects all controllers and sensitivities
+and overwrites the saved Default profile, after confirmation and backup.
+*Analog zoom*
+and *Analog rotation* each have a *Normal* or *Inverted* Value that reverses
+the selected input's direction. This also lets two one-way triggers operate
+in opposite directions. When using an analog trigger, disable its corresponding
+digital trigger action if you do not want both actions to fire.
 Map a button to *Rotate 90 degrees clockwise* to advance to the next clockwise
 multiple of 90 degrees, whether or not analog rotation is enabled.
 Panning follows the screen axes even when the viewer is rotated.
-Map a button to *Toggle pixel classification overlay* to show or hide the
+Map a button to *QuPath show overlay* to show or hide the
 pixel-classification overlay without changing annotations or detections.
-Map buttons to *Toggle SpaceMouse rotation* and *Toggle SpaceMouse zoom* to
+Map buttons to *Toggle analog rotation* and *Toggle analog zoom* to
 enable or disable those analog actions independently. Each toggle's Value
 selects *Initially enabled* or *Initially disabled*; the default applies on connection and
 when that toggle binding or its default changes. Without a toggle binding,
@@ -67,7 +124,6 @@ navigation starts fast.
 To prevent runaway movement after lost reports, SpaceMouse motion stops after
 500 ms without a fresh report for that axis group. A sustained movement may
 therefore stop if a device only sends reports when its position changes.
-The numbered buttons represent HID bit positions, not physical button labels.
 
 For troubleshooting, enable *Log HID diagnostics* in the layout window and
 reproduce the issue. Entries prefixed `[Controller HID]` appear in QuPath's
@@ -78,6 +134,14 @@ layout window is closed; uncheck it after collecting the relevant entries.
 Periodic HID scanning is disabled because it has been associated with
 SpaceMouse hangs on Windows. Read-error recovery may still trigger a one-off
 scan.
+
+## Credits
+
+Controller names include data from the community-maintained
+[SDL GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB)
+(revision `70f82c2cf9390c3f0add552eb36b60d360c4f91d`). Thank you to its
+maintainers and contributors. The unmodified database and its zlib license
+are included in the extension JAR.
 
 ## Building
 

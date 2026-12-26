@@ -16,7 +16,10 @@
                 <top>
                     <HBox spacing="8" alignment="CENTER_LEFT">
                         <padding><Insets bottom="8"/></padding>
-                        <Label fx:id="deviceLabel" style="-fx-opacity: 0.72;"/>
+                        <Label text="Controller:"/>
+                        <ComboBox fx:id="deviceSelector" prefWidth="220" promptText="Select a controller">
+                            <tooltip><Tooltip text="Choose the active controller; other devices are not polled"/></tooltip>
+                        </ComboBox>
                         <Button fx:id="refreshButton" text="Refresh" onAction="#onRefresh">
                             <tooltip><Tooltip text="Scan for connected controllers"/></tooltip>
                         </Button>
@@ -57,6 +60,7 @@
                             <Button fx:id="deleteButton" text="Delete" maxWidth="Infinity"
                                     disable="true" onAction="#onDelete" HBox.hgrow="ALWAYS"/>
                         </HBox>
+                        <Button text="Restore backup..." maxWidth="Infinity" onAction="#onRestoreBackup"/>
                     </VBox>
                 </HBox>
                 <VBox spacing="6">
@@ -147,6 +151,18 @@
             </VBox>
             </content>
           </ScrollPane>
+        </content>
+    </Tab>
+
+    <Tab text="Credits">
+        <content>
+            <VBox spacing="10">
+                <padding><Insets top="16" right="16" bottom="16" left="16"/></padding>
+                <Label text="SDL GameControllerDB"/>
+                <Label text="Thank you to the maintainers and community contributors for the controller database." wrapText="true"/>
+                <Label text="https://github.com/mdqinc/SDL_GameControllerDB"/>
+                <Label text="Distributed under the zlib license; the license is included in the extension JAR." wrapText="true"/>
+            </VBox>
         </content>
     </Tab>
 </fx:root>

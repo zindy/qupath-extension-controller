@@ -1,5 +1,7 @@
 package qupath.ext.controller.input;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
@@ -14,9 +16,11 @@ import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 
 final class FfmHidBackend implements HidBackend {
+    private static final Logger logger = LoggerFactory.getLogger(FfmHidBackend.class);
     private static final long MAX_STRING_BYTES = 16384;
     private static final MemoryLayout DEVICE_INFO = MemoryLayout.structLayout(
             ValueLayout.ADDRESS.withName("path"),
@@ -37,6 +41,7 @@ final class FfmHidBackend implements HidBackend {
     private static final long PATH = offset("path");
     private static final long VENDOR = offset("vendor");
     private static final long PRODUCT = offset("product");
+    private static final long MANUFACTURER = offset("manufacturer");
     private static final long PRODUCT_NAME = offset("productName");
     private static final long USAGE_PAGE = offset("usagePage");
     private static final long USAGE = offset("usage");
@@ -44,6 +49,7 @@ final class FfmHidBackend implements HidBackend {
     private static final long NEXT = offset("next");
 
     private final boolean windows;
+    private final WindowsDeviceGroups deviceGroups;
     private final MethodHandle enumerate;
     private final MethodHandle freeEnumeration;
     private final MethodHandle openPath;
@@ -58,6 +64,15 @@ final class FfmHidBackend implements HidBackend {
         var os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
         var arch = System.getProperty("os.arch").toLowerCase(Locale.ROOT);
         windows = os.startsWith("windows");
+        WindowsDeviceGroups groups = null;
+        if (windows) {
+            try {
+                groups = new WindowsDeviceGroups();
+            } catch (RuntimeException | LinkageError e) {
+                logger.warn("Windows device grouping is unavailable; showing individual HID interfaces", e);
+            }
+        }
+        deviceGroups = groups;
         String resource;
         String suffix;
         if (windows && (arch.equals("amd64") || arch.equals("x86_64"))) {
@@ -158,7 +173,8 @@ final class FfmHidBackend implements HidBackend {
                         Short.toUnsignedInt(info.get(ValueLayout.JAVA_SHORT, USAGE_PAGE)),
                         Short.toUnsignedInt(info.get(ValueLayout.JAVA_SHORT, USAGE)),
                         info.get(ValueLayout.JAVA_INT, INTERFACE),
-                        wideString(info.get(ValueLayout.ADDRESS, PRODUCT_NAME))));
+                        wideString(info.get(ValueLayout.ADDRESS, PRODUCT_NAME)),
+                        wideString(info.get(ValueLayout.ADDRESS, MANUFACTURER))));
                 pointer = info.get(ValueLayout.ADDRESS, NEXT);
             }
             return List.copyOf(devices);
@@ -227,12 +243,15 @@ final class FfmHidBackend implements HidBackend {
         private final int usage;
         private final int interfaceNumber;
         private final String product;
+        private final String manufacturer;
         private final ReentrantLock lock = new ReentrantLock(true);
         private volatile MemorySegment handle = MemorySegment.NULL;
         private volatile String lastError = "Success";
+        private boolean physicalIdResolved;
+        private UUID physicalId;
 
         private NativeDevice(FfmHidBackend backend, String path, int vendor, int productId,
-                             int usagePage, int usage, int interfaceNumber, String product) {
+                             int usagePage, int usage, int interfaceNumber, String product, String manufacturer) {
             this.backend = backend;
             this.path = path;
             this.vendor = vendor;
@@ -241,6 +260,7 @@ final class FfmHidBackend implements HidBackend {
             this.usage = usage;
             this.interfaceNumber = interfaceNumber;
             this.product = product;
+            this.manufacturer = manufacturer;
         }
 
         @Override public String getPath() { return path; }
@@ -250,6 +270,14 @@ final class FfmHidBackend implements HidBackend {
         @Override public int getUsage() { return usage; }
         @Override public int getInterfaceNumber() { return interfaceNumber; }
         @Override public String getProduct() { return product; }
+        @Override public String getManufacturer() { return manufacturer; }
+        @Override public synchronized UUID getPhysicalDeviceId() {
+            if (!physicalIdResolved) {
+                physicalId = backend.deviceGroups == null ? null : backend.deviceGroups.find(path);
+                physicalIdResolved = true;
+            }
+            return physicalId;
+        }
         @Override public boolean isOpen() { return !handle.equals(MemorySegment.NULL); }
         @Override public String getLastErrorMessage() { return lastError; }
 

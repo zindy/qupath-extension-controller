@@ -140,7 +140,7 @@ public class MappingStore {
         try {
             serializedMappings.set(buildDefaultMappings(drivers));
             load();
-            Platform.runLater(() -> {
+            runOnFxThread(() -> {
                 pointerSensitivity.set(DEFAULT_POINTER_SENSITIVITY);
                 panSensitivity.set(DEFAULT_PAN_SENSITIVITY);
                 touchpadSensitivity.set(DEFAULT_TOUCHPAD_SENSITIVITY);
@@ -172,7 +172,7 @@ public class MappingStore {
 
     public void applyProfile(ControllerProfile profile) {
         applyProfileMappings(profile);
-        Platform.runLater(() -> {
+        runOnFxThread(() -> {
             pointerSensitivity.set(profile.pointerSensitivity());
             panSensitivity.set(profile.panSensitivity());
             zoomSensitivity.set(profile.zoomSensitivity());
@@ -195,7 +195,13 @@ public class MappingStore {
             logger.warn("Invalid slowdown factor {}; using the default", value);
             return DEFAULT_SLOWDOWN_FACTOR;
         }
+
         return Math.round(value * 4) / 4.0;
+    }
+
+    private static void runOnFxThread(Runnable task) {
+        if (Platform.isFxApplicationThread()) task.run();
+        else Platform.runLater(task);
     }
 
     public void resetSlowdowns() {

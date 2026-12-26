@@ -1,19 +1,33 @@
 package qupath.ext.controller.mapping;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.Objects;
 
 public record ControllerMapping(String inputId, String inputName, ActionType actionType, String actionValue) {
 
+    private static final Logger logger = LoggerFactory.getLogger(ControllerMapping.class);
     public static final String TOGGLE_DEFAULT_ON = "Initially enabled";
     public static final String TOGGLE_DEFAULT_OFF = "Initially disabled";
     public static final String SPEED_DEFAULT_FAST = "Initially fast";
     public static final String SPEED_DEFAULT_PRECISE = "Initially precise";
+    public static final String ANALOG_NORMAL = "Normal";
+    public static final String ANALOG_INVERTED = "Inverted";
 
     public ControllerMapping {
         inputId     = Objects.requireNonNullElse(inputId,     "");
         inputName   = Objects.requireNonNullElse(inputName,   inputId);
         actionType  = Objects.requireNonNullElse(actionType,  ActionType.NONE);
         actionValue = Objects.requireNonNullElse(actionValue, "");
+        if ((actionType == ActionType.SPACEMOUSE_ZOOM || actionType == ActionType.SPACEMOUSE_ROTATE)
+                && !actionValue.isBlank() && !ANALOG_NORMAL.equals(actionValue)
+                && !ANALOG_INVERTED.equals(actionValue))
+            logger.warn("Unknown analog direction '{}' for {}; using Normal", actionValue, inputId);
+    }
+
+    public double analogValue(double value) {
+        return ANALOG_INVERTED.equals(actionValue) ? -value : value;
     }
 
     public enum ActionType {
@@ -40,17 +54,18 @@ public record ControllerMapping(String inputId, String inputName, ActionType act
         QUPATH_SHOW_ANNOTATION_NAMES("QuPath show annotation names *"),
         QUPATH_SHOW_DETECTIONS("QuPath show detections *"),
         QUPATH_FILL_DETECTIONS("QuPath fill detections *"),
-        QUPATH_TOGGLE_PIXEL_CLASSIFICATION("Toggle pixel classification overlay *"),
+        QUPATH_TOGGLE_PIXEL_CLASSIFICATION("QuPath show overlay *"),
         QUPATH_COMMAND("QuPath command..."),
         /**
          * Continuous bidirectional zoom driven by a signed analog axis.
          * Positive values zoom in; negative values zoom out.  Used by the
          * SpaceMouse Z (push/pull) axis and mappable to any analog input.
          */
-        SPACEMOUSE_ZOOM("SpaceMouse zoom (analog) *"),
-        SPACEMOUSE_ROTATE("SpaceMouse rotate (analog) *"),
-        SPACEMOUSE_TOGGLE_ZOOM("Toggle SpaceMouse zoom *"),
-        SPACEMOUSE_TOGGLE_ROTATE("Toggle SpaceMouse rotation *"),
+        // Keep these identifiers for compatibility with saved mappings and profiles.
+        SPACEMOUSE_ZOOM("Analog zoom *"),
+        SPACEMOUSE_ROTATE("Analog rotation *"),
+        SPACEMOUSE_TOGGLE_ZOOM("Toggle analog zoom *"),
+        SPACEMOUSE_TOGGLE_ROTATE("Toggle analog rotation *"),
         // Hidden from dropdown — achievable via QuPath command...
         QUPATH_CLOSE_DIALOG("QuPath close dialog *"),
         QUPATH_SLIDE_OVERVIEW("QuPath slide overview *"),

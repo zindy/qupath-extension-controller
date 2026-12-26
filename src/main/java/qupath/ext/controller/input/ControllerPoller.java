@@ -3,6 +3,8 @@ package qupath.ext.controller.input;
 import javafx.animation.AnimationTimer;
 import javafx.application.Platform;
 import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.ReadOnlyObjectProperty;
+import javafx.beans.property.ReadOnlyObjectWrapper;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.SimpleStringProperty;
 import javafx.beans.property.StringProperty;
@@ -15,12 +17,15 @@ import org.slf4j.LoggerFactory;
 import qupath.ext.controller.mapping.ControllerMapping;
 import qupath.ext.controller.mapping.MappingStore;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -37,6 +42,10 @@ public class ControllerPoller {
     private final MappingStore mappingStore;
     private final InputActionExecutor executor;
     private final ObservableList<ControllerInput> inputs = FXCollections.observableArrayList();
+    private final ObservableList<ControllerChoice> availableControllers = FXCollections.observableArrayList();
+    private final ObservableList<ControllerChoice> readOnlyControllers =
+            FXCollections.unmodifiableObservableList(availableControllers);
+    private final ReadOnlyObjectWrapper<ControllerChoice> selectedController = new ReadOnlyObjectWrapper<>();
     private final InputActivity inputActivity = new InputActivity();
     private final HidDiagnostics diagnostics = new HidDiagnostics(message -> logger.info("[Controller HID] {}", message));
     private final ObservableSet<String> recentInputs = FXCollections.observableSet();
@@ -63,8 +72,20 @@ public class ControllerPoller {
 
 
     private volatile HidBackend     hidBackend;
+    private HidBackend xinputBackend;
+    private final boolean enableXInput;
     private volatile HidDevice      activeDevice;
     private volatile ControllerDriver activeDriver;
+    private volatile long deviceGeneration;
+    private boolean awaitingControllerSelection;
+
+    /** A discovered controller and its display name. Only the selected controller is opened. */
+    public record ControllerChoice(HidDevice device, ControllerDriver driver, String displayName) {
+        @Override public String toString() { return displayName; }
+    }
+
+    private record Candidate(HidDevice device, ControllerDriver driver) {}
+    private record PhysicalDriver(UUID physicalId, ControllerDriver driver) {}
 
     /**
      * @param mappingStore  shared mapping/preference store
@@ -74,15 +95,29 @@ public class ControllerPoller {
      */
     public ControllerPoller(MappingStore mappingStore, InputActionExecutor executor,
                              List<ControllerDriver> drivers) {
-        this(mappingStore, executor, drivers, null);
+        this(mappingStore, executor, drivers, null, null,
+                System.getProperty("os.name").toLowerCase(Locale.ROOT).startsWith("windows"));
     }
 
     ControllerPoller(MappingStore mappingStore, InputActionExecutor executor,
                      List<ControllerDriver> drivers, HidBackend backend) {
+        this(mappingStore, executor, drivers, backend, null, false);
+    }
+
+    ControllerPoller(MappingStore mappingStore, InputActionExecutor executor,
+                     List<ControllerDriver> drivers, HidBackend backend, HidBackend xinputBackend) {
+        this(mappingStore, executor, drivers, backend, xinputBackend, false);
+    }
+
+    private ControllerPoller(MappingStore mappingStore, InputActionExecutor executor,
+                             List<ControllerDriver> drivers, HidBackend backend,
+                             HidBackend xinputBackend, boolean enableXInput) {
         this.mappingStore = mappingStore;
         this.executor     = executor;
         this.drivers      = List.copyOf(drivers);
         this.hidBackend   = backend;
+        this.xinputBackend = xinputBackend;
+        this.enableXInput = enableXInput;
         running.addListener((obs, oldVal, newVal) -> runningVolatile = newVal);
         mappingStore.mappings().addListener((ListChangeListener<ControllerMapping>) change ->
                 updateNavigationToggleDefaults(false));
@@ -104,38 +139,164 @@ public class ControllerPoller {
     private void refreshControllers(boolean forceReconnect) {
         try {
             var devices = getHidBackend().enumerate();
-            HidDevice selected       = null;
-            ControllerDriver selectedDriver = null;
-            int total = 0;
-
+            var hidCandidates = new ArrayList<Candidate>();
             for (var device : devices) {
-                total++;
-                for (var driver : drivers) {
-                    if (driver.matches(device)) {
-                        if (selected == null || driver.isPreferred(device)) {
-                            selected       = device;
-                            selectedDriver = driver;
-                        }
-                        break;
-                    }
-                }
+                var driver = matchingDriver(device);
+                if (driver != null) hidCandidates.add(new Candidate(device, driver));
             }
 
-            activateDevice(selected, selectedDriver, forceReconnect);
-            selected = activeDevice;
-            selectedDriver = activeDriver;
-            updateInputs(selected, selectedDriver);
+            var xinputCandidates = new ArrayList<Candidate>();
+            try {
+                var xinput = getXInputBackend();
+                if (xinput != null) {
+                    for (var device : xinput.enumerate()) {
+                        var driver = matchingDriver(device);
+                        if (driver != null) xinputCandidates.add(new Candidate(device, driver));
+                    }
+                }
+            } catch (RuntimeException | LinkageError e) {
+                logger.warn("Unable to refresh XInput controllers; retaining HID selection", e);
+            }
 
-            var name = selected == null ? "No controller detected"
-                    : java.util.Objects.toString(selected.getProduct(), "Controller");
-            Platform.runLater(() -> deviceName.set(name));
-            logger.info("HID refresh found {} device(s); active device is {}",
-                    total, selected == null ? "none" : selected.getProduct());
+            if (!xinputCandidates.isEmpty())
+                hidCandidates.removeIf(candidate -> candidate.driver().getClass() == Xbox360Driver.class);
+            removeAuxiliaryInterfaces(hidCandidates);
+            var candidates = new ArrayList<>(hidCandidates);
+            candidates.addAll(xinputCandidates);
+            var choices = choicesFor(candidates);
+            ControllerChoice selected = null;
+            if (activeDevice != null) {
+                selected = choices.stream().filter(choice -> choice.device().equals(activeDevice)
+                        && choice.driver() == activeDriver).findFirst().orElse(null);
+                if (selected == null) awaitingControllerSelection = true;
+            } else if (!awaitingControllerSelection) {
+                selected = defaultChoice(choices);
+            }
+
+            activateDevice(selected == null ? null : selected.device(),
+                    selected == null ? null : selected.driver(), forceReconnect);
+            if (selected != null && activeDevice == null) {
+                awaitingControllerSelection = true;
+                selected = null;
+            }
+            updateInputs(activeDevice, activeDriver);
+            publishControllers(choices, selected);
+            logger.info("Controller refresh found {} supported interface(s); active device is {}",
+                    choices.size(), selected == null ? "none" : selected.displayName());
         } catch (RuntimeException | LinkageError t) {
             activateDevice(null, null, false);
             updateInputs(null, null);
+            awaitingControllerSelection = true;
+            publishControllers(List.of(), null);
             logger.warn("Unable to refresh HID controllers", t);
         }
+    }
+
+    private ControllerDriver matchingDriver(HidDevice device) {
+        return drivers.stream().filter(driver -> driver.matches(device)).findFirst().orElse(null);
+    }
+
+    private static void removeAuxiliaryInterfaces(List<Candidate> candidates) {
+        var counts = new HashMap<ControllerDriver, Integer>();
+        for (var candidate : candidates)
+            counts.merge(candidate.driver(), 1, Integer::sum);
+        var preferredGroups = new HashSet<PhysicalDriver>();
+        for (var candidate : candidates) {
+            if (counts.get(candidate.driver()) < 2 || !candidate.driver().isPreferred(candidate.device())) continue;
+            var id = candidate.device().getPhysicalDeviceId();
+            if (id != null) preferredGroups.add(new PhysicalDriver(id, candidate.driver()));
+        }
+        if (preferredGroups.isEmpty()) return;
+        candidates.removeIf(candidate -> {
+            if (counts.get(candidate.driver()) < 2 || candidate.driver().isPreferred(candidate.device()))
+                return false;
+            var id = candidate.device().getPhysicalDeviceId();
+            return id != null && preferredGroups.contains(new PhysicalDriver(id, candidate.driver()));
+        });
+    }
+
+    private static List<ControllerChoice> choicesFor(List<Candidate> candidates) {
+        var counts = new HashMap<String, Integer>();
+        for (var candidate : candidates)
+            counts.merge(displayName(candidate.device()), 1, Integer::sum);
+        var indexes = new HashMap<String, Integer>();
+        var choices = new ArrayList<ControllerChoice>();
+        for (var candidate : candidates) {
+            var name = displayName(candidate.device());
+            if (counts.get(name) > 1)
+                name += " (" + indexes.merge(name, 1, Integer::sum) + ")";
+            choices.add(new ControllerChoice(candidate.device(), candidate.driver(), name));
+        }
+        return List.copyOf(choices);
+    }
+
+    private static String displayName(HidDevice device) {
+        var product = device.getProduct();
+        var manufacturer = device.getManufacturer();
+        product = product == null ? "" : product.strip();
+        manufacturer = manufacturer == null ? "" : manufacturer.strip();
+        String reported;
+        if (product.isEmpty()) {
+            var prefix = manufacturer.isEmpty() ? "Controller" : manufacturer + " controller";
+            reported = String.format(Locale.ROOT, "%s (%04X:%04X)", prefix,
+                    device.getVendorId(), device.getProductId());
+        } else if (!manufacturer.isEmpty()
+                && !product.toLowerCase(Locale.ROOT).contains(manufacturer.toLowerCase(Locale.ROOT))) {
+            reported = manufacturer + " " + product;
+        } else {
+            reported = product;
+        }
+        var known = ControllerNameDatabase.bundled().find(device.getVendorId(), device.getProductId());
+        if (known == null || reported.toLowerCase(Locale.ROOT).contains(known.toLowerCase(Locale.ROOT)))
+            return reported;
+        return known;
+    }
+
+    private static ControllerChoice defaultChoice(List<ControllerChoice> choices) {
+        ControllerChoice selected = null;
+        ControllerChoice dedicated = null;
+        ControllerChoice xinput = null;
+        for (var choice : choices) {
+            if (choice.device() instanceof XInputBackend.Device) {
+                if (xinput == null) xinput = choice;
+            } else {
+                if (selected == null || choice.driver().isPreferred(choice.device())) selected = choice;
+                if (choice.driver().getClass() != Xbox360Driver.class
+                        && (dedicated == null || choice.driver().isPreferred(choice.device())))
+                    dedicated = choice;
+            }
+        }
+        return xinput == null ? selected : dedicated == null ? xinput : dedicated;
+    }
+
+    private void publishControllers(List<ControllerChoice> choices, ControllerChoice selected) {
+        Platform.runLater(() -> {
+            availableControllers.setAll(choices);
+            selectedController.set(selected);
+            deviceName.set(selected == null ? "No controller detected" : selected.displayName());
+        });
+    }
+
+    /** Select a discovered controller without opening or polling the others. */
+    public boolean selectController(ControllerChoice choice) {
+        if (choice == null || !availableControllers.contains(choice))
+            throw new IllegalArgumentException("Controller is not in the latest discovery results");
+        activateDevice(choice.device(), choice.driver(), true);
+        if (activeDevice == null) {
+            awaitingControllerSelection = true;
+            updateInputs(null, null);
+            publishControllers(List.copyOf(availableControllers), null);
+            return false;
+        }
+        awaitingControllerSelection = false;
+        updateInputs(activeDevice, activeDriver);
+        publishControllers(List.copyOf(availableControllers), choice);
+        return true;
+    }
+
+    public ObservableList<ControllerChoice> availableControllers() { return readOnlyControllers; }
+    public ReadOnlyObjectProperty<ControllerChoice> selectedControllerProperty() {
+        return selectedController.getReadOnlyProperty();
     }
 
     // ── Device management ─────────────────────────────────────────────────────
@@ -145,18 +306,28 @@ public class ControllerPoller {
         return hidBackend;
     }
 
+    private synchronized HidBackend getXInputBackend() {
+        if (xinputBackend == null && enableXInput) xinputBackend = new XInputBackend();
+        return xinputBackend;
+    }
+
     void activateDevice(HidDevice selected, ControllerDriver driver, boolean forceReconnect) {
         HidDevice deviceToStart = null;
+        long generationToStart = 0;
         synchronized (deviceLock) {
             var current = activeDevice;
             if (!forceReconnect && current != null && current.equals(selected) && activeDriver == driver)
                 return;
             diagnostics.event("activating device; forced=" + forceReconnect + ", selected=" + (selected != null));
+            var currentDriver = activeDriver;
+            deviceGeneration++;
+            activeDevice = null;
+            activeDriver = null;
             if (current != null)
                 current.close();
 
-            if (activeDriver != null)
-                activeDriver.reset();
+            if (currentDriver != null)
+                currentDriver.reset();
 
             activeDevice  = selected;
             activeDriver  = driver;
@@ -179,7 +350,10 @@ public class ControllerPoller {
                 diagnostics.event("device open result=" + opened);
                 logger.info("Opening HID device {} returned {} ({})",
                         selected.getProduct(), opened, selected.getLastErrorMessage());
-                if (opened) deviceToStart = selected;
+                if (opened) {
+                    deviceToStart = selected;
+                    generationToStart = deviceGeneration;
+                }
                 else {
                     activeDevice = null;
                     activeDriver = null;
@@ -189,11 +363,15 @@ public class ControllerPoller {
         }
         if (deviceToStart != null) {
             describeDiagnosticDevice(deviceToStart, driver);
-            startHidPoller(deviceToStart, driver);
+            startHidPoller(deviceToStart, driver, generationToStart);
         }
     }
 
-    private void startHidPoller(HidDevice device, ControllerDriver driver) {
+    private boolean isCurrentReader(HidDevice device, long generation) {
+        return generation == deviceGeneration && device == activeDevice;
+    }
+
+    private void startHidPoller(HidDevice device, ControllerDriver driver, long generation) {
         var thread = new Thread(() -> {
             var buffer = new byte[128];
             int consecutiveErrors = 0;
@@ -201,7 +379,7 @@ public class ControllerPoller {
             long totalTimeouts = 0;
             logger.debug("HID poller thread started for {}", device.getProduct());
             diagnostics.event("reader started");
-            while (device == activeDevice) {
+            while (isCurrentReader(device, generation)) {
                 try {
                     int bytesRead;
                     diagnostics.beginRead(System.nanoTime());
@@ -210,7 +388,7 @@ public class ControllerPoller {
                     } finally {
                         diagnostics.endRead();
                     }
-                    if (device != activeDevice) {
+                    if (!isCurrentReader(device, generation)) {
                         logger.debug("HID poller exiting: activeDevice changed (reports={}, timeouts={})",
                                 totalReports, totalTimeouts);
                         break;
@@ -225,7 +403,7 @@ public class ControllerPoller {
                                     totalReports, totalTimeouts,
                                     String.format("%02X", buffer[0] & 0xff), bytesRead);
                         synchronized (deviceLock) {
-                            if (device != activeDevice) break;
+                            if (!isCurrentReader(device, generation)) break;
                             var parsed = driver.parseReport(buffer, bytesRead);
                             var now = System.nanoTime();
                             diagnostics.report(buffer, bytesRead, !parsed.isEmpty(),
@@ -247,7 +425,7 @@ public class ControllerPoller {
                         consecutiveErrors++;
                         diagnostics.error(System.nanoTime());
                         diagnostics.event("read result=" + bytesRead + ", consecutiveErrors=" + consecutiveErrors);
-                        if (consecutiveErrors == 1) clearFailedInput(device, driver);
+                        if (consecutiveErrors == 1) clearFailedInput(device, driver, generation);
                         logger.warn("HID read returned {} for {}: {} (consecutive errors: {}, reports={}, timeouts={})",
                                 bytesRead, device.getProduct(), device.getLastErrorMessage(),
                                 consecutiveErrors, totalReports, totalTimeouts);
@@ -259,12 +437,13 @@ public class ControllerPoller {
                         }
                     }
                 } catch (Exception e) {
+                    if (!isCurrentReader(device, generation)) break;
                     consecutiveErrors++;
                     diagnostics.error(System.nanoTime());
                     diagnostics.event("reader exception=" + e.getClass().getName() + ", consecutiveErrors=" + consecutiveErrors);
                     logger.warn("Exception reading from HID device {} (consecutive errors: {}, reports={}, timeouts={})",
                             device.getProduct(), consecutiveErrors, totalReports, totalTimeouts, e);
-                    if (consecutiveErrors == 1) clearFailedInput(device, driver);
+                    if (consecutiveErrors == 1) clearFailedInput(device, driver, generation);
                     if (consecutiveErrors >= 3) break;
                     try { Thread.sleep(100); } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
@@ -277,24 +456,29 @@ public class ControllerPoller {
             diagnostics.event("reader exited; reports=" + totalReports + ", timeouts=" + totalTimeouts
                     + ", consecutiveErrors=" + consecutiveErrors);
 
-            if (device == activeDevice) {
+            boolean recover;
+            synchronized (deviceLock) {
+                recover = isCurrentReader(device, generation);
+                if (recover) {
+                    cachedValues = Map.of();
+                    inputActivity.clear();
+                    newDataPending.set(true);
+                }
+            }
+            if (recover) {
                 diagnostics.event("scheduling device recovery");
                 logger.info("HID poller exited for {}, scheduling rescan", device.getProduct());
-                cachedValues = Map.of();
-                inputActivity.clear();
-                newDataPending.set(true);
                 var rescanner = new Thread(() -> {
                     try { Thread.sleep(1500); } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
                         return;
                     }
-                    if (device == activeDevice) {
+                    if (isCurrentReader(device, generation)) {
                         diagnostics.event("attempting device recovery");
                         logger.info("Attempting to recover {}", device.getProduct());
                         Platform.runLater(() -> {
-                            if (device != activeDevice) return;
-                            activateDevice(null, null, false);
-                            refreshControllers(false);
+                            if (!isCurrentReader(device, generation)) return;
+                            refreshControllers(true);
                         });
                     }
                 }, "controller-hid-rescan");
@@ -306,15 +490,15 @@ public class ControllerPoller {
         thread.start();
     }
 
-    private void clearFailedInput(HidDevice device, ControllerDriver driver) {
+    private void clearFailedInput(HidDevice device, ControllerDriver driver, long generation) {
         synchronized (deviceLock) {
-            if (device != activeDevice) return;
+            if (!isCurrentReader(device, generation)) return;
             cachedValues = Map.of();
             driver.reset();
             inputActivity.clear();
         }
         Platform.runLater(() -> {
-            if (device != activeDevice) return;
+            if (!isCurrentReader(device, generation)) return;
             executor.releaseAllHeldInputs();
             lastValues.clear();
             lastContinuousNanos.clear();
@@ -418,8 +602,8 @@ public class ControllerPoller {
             if (type == ControllerMapping.ActionType.QUPATH_PAN_X)                  { if (!analogStale) { panX      += value; hasPan       = true; } continue; }
             if (type == ControllerMapping.ActionType.QUPATH_PAN_Y)                  { if (!analogStale) { panY      += value; hasPan       = true; } continue; }
             // Signed analog zoom: positive = zoom in, negative = zoom out.
-            if (type == ControllerMapping.ActionType.SPACEMOUSE_ZOOM)               { if (!analogStale) { spaceZoom += value; hasSpaceZoom = true; } continue; }
-            if (type == ControllerMapping.ActionType.SPACEMOUSE_ROTATE)             { if (!analogStale) { spaceRotation += value; hasSpaceRotation = true; } continue; }
+            if (type == ControllerMapping.ActionType.SPACEMOUSE_ZOOM)               { if (!analogStale) { spaceZoom += mapping.analogValue(value); hasSpaceZoom = true; } continue; }
+            if (type == ControllerMapping.ActionType.SPACEMOUSE_ROTATE)             { if (!analogStale) { spaceRotation += mapping.analogValue(value); hasSpaceRotation = true; } continue; }
 
             var lastValue = lastValues.getOrDefault(inputId, 0f);
             lastValues.put(inputId, value);
@@ -433,10 +617,10 @@ public class ControllerPoller {
                 if (newData && value >= BUTTON_THRESHOLD && lastValue < BUTTON_THRESHOLD) {
                     if (type == ControllerMapping.ActionType.SPACEMOUSE_TOGGLE_ZOOM) {
                         spaceZoomEnabled = !spaceZoomEnabled;
-                        logger.info("SpaceMouse zoom {}", spaceZoomEnabled ? "enabled" : "disabled");
+                        logger.info("Analog zoom {}", spaceZoomEnabled ? "enabled" : "disabled");
                     } else {
                         spaceRotationEnabled = !spaceRotationEnabled;
-                        logger.info("SpaceMouse rotation {}", spaceRotationEnabled ? "enabled" : "disabled");
+                        logger.info("Analog rotation {}", spaceRotationEnabled ? "enabled" : "disabled");
                     }
                 }
                 continue;

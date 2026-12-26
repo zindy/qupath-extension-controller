@@ -1,5 +1,6 @@
 package qupath.ext.controller.input;
 
+import qupath.ext.controller.mapping.ControllerMapping;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -28,8 +29,9 @@ import java.util.stream.Stream;
  *   <li>X → {@code QUPATH_PAN_X}</li>
  *   <li>Y → {@code QUPATH_PAN_Y}</li>
  *   <li>Z (push/pull) → zoom (continuous)</li>
+ *   <li>Yaw → rotation (continuous, initially disabled)</li>
  * </ul>
- * Pitch, roll, and yaw are exposed as inputs but default to {@code NONE}; users
+ * Pitch and roll are exposed as inputs but default to {@code NONE}; users
  * can map them freely via the mapping UI.
  * <p>
  * The SpaceMouse has no lightbar, mic LED, rumble, or player-LED features, so
@@ -214,14 +216,26 @@ public class SpaceMouseDriver implements ControllerDriver {
         return Stream.concat(Stream.of(
                 "spacemouse.tx|Translate X (left/right)|QUPATH_PAN_X|",
                 "spacemouse.ty|Translate Y (up/down)|QUPATH_PAN_Y|",
-                "spacemouse.tz|Translate Z (push/pull)|SPACEMOUSE_ZOOM|",
+                "spacemouse.tz|Translate Z (push/pull)|SPACEMOUSE_ZOOM|" + ControllerMapping.ANALOG_NORMAL,
                 "spacemouse.pitch|Rotate pitch (tilt fwd/bck)|NONE|",
                 "spacemouse.roll|Rotate roll (tilt left/rgt)|NONE|",
-                "spacemouse.yaw|Rotate yaw (twist)|NONE|",
-                "spacemouse.btn1|Button 1|MOUSE_BUTTON|Left",
-                "spacemouse.btn2|Button 2|QUPATH_UNDO|"),
-                IntStream.rangeClosed(3, BUTTON_COUNT)
-                        .mapToObj(i -> "spacemouse.btn" + i + "|Button " + i + "|NONE|"))
+                "spacemouse.yaw|Rotate yaw (twist)|SPACEMOUSE_ROTATE|" + ControllerMapping.ANALOG_NORMAL),
+                IntStream.rangeClosed(1, BUTTON_COUNT).mapToObj(i -> {
+                    var action = switch (i) {
+                        case 2 -> "QUPATH_COMMAND|View > Zoom > Zoom to fit";
+                        case 3 -> "QUPATH_TOGGLE_PIXEL_CLASSIFICATION|";
+                        case 5 -> "CONTROLLER_TOGGLE_PAN_SPEED|";
+                        case 6 -> "SPACEMOUSE_TOGGLE_ZOOM|" + ControllerMapping.TOGGLE_DEFAULT_ON;
+                        case 9 -> "QUPATH_ROTATE_90_CLOCKWISE|";
+                        case 13 -> "QUPATH_TOOL_PREVIOUS|";
+                        case 14 -> "QUPATH_TOOL_NEXT|";
+                        case 15 -> "QUPATH_SHOW_ANNOTATIONS|";
+                        case 16 -> "QUPATH_SHOW_DETECTIONS|";
+                        case 27 -> "SPACEMOUSE_TOGGLE_ROTATE|" + ControllerMapping.TOGGLE_DEFAULT_OFF;
+                        default -> "NONE|";
+                    };
+                    return "spacemouse.btn" + i + "|Button " + i + "|" + action;
+                }))
                 .toList();
     }
 

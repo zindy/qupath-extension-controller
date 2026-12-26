@@ -96,8 +96,8 @@ public class InputActionExecutor {
             });
             case QUPATH_TOGGLE_SIDEBAR -> Platform.runLater(() ->
                     qupath.showAnalysisPaneProperty().set(!qupath.showAnalysisPaneProperty().get()));
-            case SPACEMOUSE_ZOOM -> zoomContinuous(value);
-            case SPACEMOUSE_ROTATE -> rotateContinuous(value);
+            case SPACEMOUSE_ZOOM -> zoomContinuous(mapping.analogValue(value));
+            case SPACEMOUSE_ROTATE -> rotateContinuous(mapping.analogValue(value));
             case NONE -> {
             }
             default -> executeRobotAction(mapping, value);

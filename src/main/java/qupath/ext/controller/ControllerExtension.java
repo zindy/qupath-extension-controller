@@ -14,11 +14,15 @@ import java.util.List;
 import qupath.ext.controller.input.ControllerPoller;
 import qupath.ext.controller.input.DualSenseDriver;
 import qupath.ext.controller.input.Xbox360Driver;
+import qupath.ext.controller.input.Sn30ProDriver;
+import qupath.ext.controller.input.XInputDriver;
 import qupath.ext.controller.input.SpaceMouseDriver;
 import qupath.ext.controller.input.InputActionExecutor;
 import qupath.ext.controller.mapping.MappingStore;
 import qupath.ext.controller.mapping.ProfileStore;
+import qupath.ext.controller.mapping.ProfileBackupStore;
 import qupath.ext.controller.ui.MappingController;
+import qupath.fx.dialogs.Dialogs;
 import qupath.fx.prefs.controlsfx.PropertyItemBuilder;
 import qupath.lib.common.ColorTools;
 import qupath.lib.common.Version;
@@ -90,7 +94,8 @@ public class ControllerExtension implements QuPathExtension {
 
     private void startPolling(QuPathGUI qupath) {
         profileStore = new ProfileStore();
-        var drivers = List.of(new DualSenseDriver(), new Xbox360Driver(), new SpaceMouseDriver());
+        var drivers = List.of(new DualSenseDriver(), new Xbox360Driver(), new Sn30ProDriver(),
+                new XInputDriver(), new SpaceMouseDriver());
         var mappingStore = new MappingStore(drivers);
         var executor = new InputActionExecutor(qupath, mappingStore);
         poller = new ControllerPoller(mappingStore, executor, drivers);
@@ -107,7 +112,12 @@ public class ControllerExtension implements QuPathExtension {
     }
 
     private void autoLoadProfile(MappingStore mappingStore) {
-        ensureDefaultProfile(mappingStore);
+        try {
+            ensureDefaultProfile(mappingStore);
+        } catch (java.io.IOException | RuntimeException e) {
+            logger.error("Unable to initialize controller profiles; existing profiles were not intentionally changed", e);
+            return;
+        }
         var name = profileStore.getActiveProfileName();
         if (name == null)
             name = "Default";
@@ -122,8 +132,15 @@ public class ControllerExtension implements QuPathExtension {
         });
     }
 
-    private void ensureDefaultProfile(MappingStore mappingStore) {
+    private void ensureDefaultProfile(MappingStore mappingStore) throws java.io.IOException {
         if (profileStore.load("Default") != null) return;
+        var existing = profileStore.listProfiles();
+        if (existing.size() >= ProfileStore.MAX_PROFILES) {
+            logger.error("Cannot create the Default controller profile: all profile slots are occupied");
+            return;
+        }
+        if (!existing.isEmpty())
+            new ProfileBackupStore().saveCurrentAndProfiles(mappingStore, profileStore, true);
         profileStore.save(mappingStore.toProfile("Default"));
     }
 
@@ -206,8 +223,9 @@ public class ControllerExtension implements QuPathExtension {
                 stage.setMinWidth(960);
                 stage.setMinHeight(520);
                 stage.setOnCloseRequest(e -> Platform.runLater(() -> stage.hide()));
-            } catch (java.io.IOException e) {
+            } catch (java.io.IOException | RuntimeException e) {
                 logger.error("Failed to load controller layout window", e);
+                Dialogs.showErrorMessage("Controller", "Could not open controller layout: " + e.getMessage());
                 return;
             }
         }

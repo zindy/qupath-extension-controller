@@ -9,7 +9,7 @@ public class Xbox360Driver extends AbstractHidDriver {
 
     private static final int MICROSOFT_VENDOR_ID = 0x045e;
     private static final int XBOX_360_PRODUCT_ID = 0x028e;
-    private static final float STICK_DEADZONE    = 0.20f;
+    protected static final float STICK_DEADZONE = 0.20f;
 
     // ── Device matching ───────────────────────────────────────────────────────
 
@@ -85,17 +85,26 @@ public class Xbox360Driver extends AbstractHidDriver {
         values.put("xbox360.ls",         button(buttonsHi, 6));
         values.put("xbox360.rs",         button(buttonsHi, 7));
 
-        var lt = (report[4] & 0xff) / 255f;
-        var rt = (report[5] & 0xff) / 255f;
-        values.put("xbox360.lt_axis", lt);
-        values.put("xbox360.rt_axis", rt);
-        values.put("xbox360.lt", lt >= 0.5f ? 1f : 0f);
-        values.put("xbox360.rt", rt >= 0.5f ? 1f : 0f);
+        addTriggers(values, trigger8(report[4]), trigger8(report[5]));
 
         addStick(values, "xbox360.left",  stick16(report, 6),   -stick16(report, 8),  STICK_DEADZONE);
         addStick(values, "xbox360.right", stick16(report, 10),  -stick16(report, 12), STICK_DEADZONE);
 
         return values;
+    }
+
+    protected static void addTriggers(Map<String, Float> values, float lt, float rt) {
+        values.put("xbox360.lt_axis", lt);
+        values.put("xbox360.rt_axis", rt);
+        values.put("xbox360.lt", lt >= 0.5f ? 1f : 0f);
+        values.put("xbox360.rt", rt >= 0.5f ? 1f : 0f);
+    }
+
+    protected static void addDpad(Map<String, Float> values, int hat) {
+        values.put("xbox360.dpad_up", dpadButton(hat, 0));
+        values.put("xbox360.dpad_right", dpadButton(hat, 2));
+        values.put("xbox360.dpad_down", dpadButton(hat, 4));
+        values.put("xbox360.dpad_left", dpadButton(hat, 6));
     }
 
     @Override
